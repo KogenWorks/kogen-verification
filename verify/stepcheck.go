@@ -80,10 +80,14 @@ type StepText struct {
 // the last stdout line, identified by an unpredictable invocation-specific prefix.
 // The input is {"files":[...],"texts":[...],"resultPrefix":"..."} on stdin.
 const stepScript = `
-const fs = require('fs'), path = require('path');
+const path = require('path');
 const cc = require('@cucumber/cucumber');
 const b = cc.supportCodeLibraryBuilder;
-const inp = JSON.parse(fs.readFileSync(0, 'utf8'));
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { input += chunk; });
+process.stdin.on('end', () => {
+const inp = JSON.parse(input);
 let n = 0;
 b.reset(process.cwd(), () => String(n++));
 const loads = [];
@@ -101,6 +105,7 @@ const defs = lib.stepDefinitions.map(d => ({
 }));
 const steps = inp.texts.map(t => ({ text: t, count: lib.stepDefinitions.filter(d => d.matchesStepName(t)).length }));
 process.stdout.write('\n' + inp.resultPrefix + JSON.stringify({ loads, defs, steps }) + '\n');
+});
 `
 
 // ExitWrapper names the wrapper that changes exit codes (go run, npm run, npx without ` -- `
