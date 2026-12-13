@@ -39,6 +39,27 @@ func TestRedactorMasksKnownAndLabeledSecrets(t *testing.T) {
 	}
 }
 
+func TestRedactorMasksCompleteQuotedValues(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, in, want string }{
+		{"json escaped quote", `{"client_secret": "abc\"fixtureTail", "ok": 1}`, `{"client_secret": [REDACTED], "ok": 1}`},
+		{"option escaped quote", `tool --token "abc\"fixtureTail" next`, `tool --token [REDACTED] next`},
+		{"missing close", `password="abc\"fixtureTail`, `password=[REDACTED]`},
+		{"odd backslashes", `password="abc\\\"fixtureTail" next`, `password=[REDACTED] next`},
+		{"even backslashes", `password="abc\\" next fixtureTail`, `password=[REDACTED] next fixtureTail`},
+		{"ordinary values", `api_key='abc"d' note="plain" name: bare  password:   hunter2  tail`, `api_key=[REDACTED] note="plain" name: bare  password:   [REDACTED]  tail`},
+	}
+	r := NewRedactor(nil, "")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := r.Redact(tc.in); got != tc.want {
+				t.Errorf("Redact(%q) = %q; expected %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRedactionPrecedesTheBounds(t *testing.T) {
 	t.Parallel()
 	r := NewRedactor([]string{"X_SECRET=SECRET-VALUE-0123456789"}, "")

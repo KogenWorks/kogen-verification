@@ -36,14 +36,16 @@ type Redactor struct {
 
 var secretName = `[A-Za-z0-9_.-]*(?:token|key|secret|password|passwd)[A-Za-z0-9_.-]*`
 
+var doubleQuotedValue = `"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)`
+
 var redactPatterns = []struct {
 	re   *regexp.Regexp
 	with string
 }{
 	{regexp.MustCompile(`(?i)\b(authorization["']?\s*[:=]\s*["']?)(?:(bearer|basic|token)\s+)?[^\s"',;]+`), "${1}${2} " + Redacted},
 	{regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{6,}`), "${1} " + Redacted},
-	{regexp.MustCompile(`(?i)(--` + secretName + `)(\s+)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)`), "${1}${2}" + Redacted},
-	{regexp.MustCompile(`(?i)\b(` + secretName + `["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',;&]+)`), "${1}" + Redacted},
+	{regexp.MustCompile(`(?i)(--` + secretName + `)(\s+)(` + doubleQuotedValue + `|'[^']*'|[^\s"'-][^\s"']*)`), "${1}${2}" + Redacted},
+	{regexp.MustCompile(`(?i)\b(` + secretName + `["']?\s*[:=]\s*)(` + doubleQuotedValue + `|'[^']*'|[^\s"',;&]+)`), "${1}" + Redacted},
 }
 
 var envSecretName = regexp.MustCompile(`(?i)TOKEN|KEY|PASSWORD|SECRET`)
