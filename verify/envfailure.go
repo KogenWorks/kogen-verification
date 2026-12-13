@@ -86,7 +86,10 @@ func EnvFailure(r CommandResult) (string, bool) {
 		if inTest {
 			continue
 		}
-		if strings.Contains(line, "no space left on device") ||
+		lower := strings.ToLower(line)
+		if lower == "disk quota exceeded" || strings.HasSuffix(lower, ": disk quota exceeded") ||
+			line == "EDQUOT" || strings.HasSuffix(line, " code EDQUOT") ||
+			strings.Contains(line, "no space left on device") ||
 			strings.Contains(line, "cannot allocate memory") ||
 			strings.Contains(line, "out of memory") ||
 			strings.Contains(line, "Out of memory: Killed process") ||

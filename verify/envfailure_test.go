@@ -10,6 +10,23 @@ func TestEnvFailure(t *testing.T) {
 		result CommandResult
 		want   string
 	}{
+		{"compiler quota", CommandResult{Status: 1, Output: "# example.com/m\ncompile: writing output: write $WORK/b132/_pkg_.a: disk quota exceeded\nFAIL\texample.com/m [build failed]\n"}, "compile: writing output: write $WORK/b132/_pkg_.a: disk quota exceeded"},
+		{"quota mixed case", CommandResult{Status: 1, Output: "  Disk Quota Exceeded  \n"}, "Disk Quota Exceeded"},
+		{"quota uppercase suffix", CommandResult{Status: 1, Output: "cp: error writing out.bin: DISK QUOTA EXCEEDED\n"}, "cp: error writing out.bin: DISK QUOTA EXCEEDED"},
+		{"bare EDQUOT", CommandResult{Status: 1, Output: "  EDQUOT  \n"}, "EDQUOT"},
+		{"npm EDQUOT", CommandResult{Status: 1, Output: "npm ERR! code EDQUOT\n"}, "npm ERR! code EDQUOT"},
+		{"quota before disk full", CommandResult{Status: 1, Output: "write /a: disk quota exceeded\nwrite /b: no space left on device\n"}, "write /a: disk quota exceeded"},
+		{"disk full before quota", CommandResult{Status: 1, Output: "write /b: no space left on device\nwrite /a: disk quota exceeded\n"}, "write /b: no space left on device"},
+		{"timeout before quota", CommandResult{Status: 2, Output: "panic: test timed out after 1s\nwrite /a: disk quota exceeded\n"}, "panic: test timed out after 1s"},
+		{"quota before timeout", CommandResult{Status: 2, Output: "write /a: disk quota exceeded\npanic: test timed out after 1s\n"}, "write /a: disk quota exceeded"},
+		{"zero quota", CommandResult{Status: 0, Output: "write /a: disk quota exceeded\nEDQUOT\n"}, ""},
+		{"quota inside failing test", CommandResult{Status: 1, Output: "--- FAIL: TestX (0.00s)\n    x_test.go:9: write /a: disk quota exceeded\nFAIL\n"}, ""},
+		{"quota after failing test", CommandResult{Status: 1, Output: "--- FAIL: TestX (0.00s)\n    x_test.go:9: write /a: disk quota exceeded\nFAIL\nwrite $WORK/b1/_pkg_.a: disk quota exceeded\n"}, "write $WORK/b1/_pkg_.a: disk quota exceeded"},
+		{"quota CRLF", CommandResult{Status: 1, Output: "# example.com/m\r\nwrite /a: disk quota exceeded\r\n"}, "write /a: disk quota exceeded"},
+		{"longer EDQUOT", CommandResult{Status: 1, Output: "EDQUOTED\nnpm ERR! code EDQUOTED\n"}, ""},
+		{"lowercase edquot", CommandResult{Status: 1, Output: "edquot\nnpm ERR! code edquot\n"}, ""},
+		{"user quota", CommandResult{Status: 1, Output: "user quota exceeded\n"}, ""},
+		{"quota prose", CommandResult{Status: 1, Output: "expected disk quota exceeded in text\nexpected disk quota exceeded\n"}, ""},
 		{"timed out go test", CommandResult{Name: "go-test", Status: 1, Output: timedOut}, "panic: test timed out after 10m0s"},
 		{"indented line, first of two", CommandResult{Status: 2, Output: "x\n  \tpanic: test timed out after 1s \r\npanic: test timed out after 2s\n"}, "panic: test timed out after 1s"},
 		{"disk exhaustion", CommandResult{Status: 1, Output: "  write /x: no space left on device  \n"}, "write /x: no space left on device"},
