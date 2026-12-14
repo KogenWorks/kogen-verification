@@ -582,7 +582,9 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 	if err != nil {
 		var timeout *stepTimeout
 		if errors.As(err, &timeout) {
-			timeout.stepTimes = readStepTimes(report, timeout.step.EndedAt)
+			times, failure := readStoppedReport(report, timeout.step.EndedAt)
+			timeout.stepTimes = times
+			timeout.firstFailure = Diagnostic(attemptFrom(ctx).Redact(failure))
 		}
 		return Acceptance{}, err
 	}

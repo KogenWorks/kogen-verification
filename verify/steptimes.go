@@ -37,16 +37,36 @@ type pendingEntry struct {
 // instant the acceptance step ended), never below 0. The result is slowest first, equal wall
 // times in the order their first message appears, and holds at most five entries.
 func readStepTimes(report, endedAt string) []timedEntry {
+	times, _ := readStoppedReport(report, endedAt)
+	return times
+}
+
+// Progress output may contain only dots until the runner finishes. A complete
+// failure event before a truncated final line is useful even without timing.
+func readStoppedReport(report, endedAt string) ([]timedEntry, string) {
 	text, err := os.ReadFile(report)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	end, endErr := time.Parse(time.RFC3339Nano, endedAt)
 	var msgs []jmap
+	var failure string
 	for _, line := range strings.Split(string(text), "\n") {
 		var obj jmap
 		if json.Unmarshal([]byte(line), &obj) == nil && obj != nil {
 			msgs = append(msgs, obj)
+			if failure == "" {
+				result := get(obj, "testStepFinished", "testStepResult")
+				if result == nil {
+					result = get(obj, "testRunHookFinished", "result")
+				}
+				if get(result, "status") == "FAILED" {
+					failure = str0(get(result, "message"))
+					if failure == "" {
+						failure = str0(get(result, "exception", "message"))
+					}
+				}
+			}
 		}
 	}
 
@@ -189,7 +209,7 @@ func readStepTimes(report, endedAt string) []timedEntry {
 	if len(out) > maxStepTimeLines {
 		out = out[:maxStepTimeLines]
 	}
-	return out
+	return out, failure
 }
 
 func timestampOf(v any) *time.Time {

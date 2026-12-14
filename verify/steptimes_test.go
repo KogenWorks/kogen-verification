@@ -161,3 +161,22 @@ func TestApprovalAcceptanceTimeoutLines(t *testing.T) {
 		})
 	}
 }
+
+func TestShapeTimeoutKeepsFirstRecordedFailure(t *testing.T) {
+	p := newProj(t)
+	p.Config.Acceptance.Run = `printf '%s\n' '{"testStepFinished":{"testStepResult":{"status":"FAILED","message":"waiting for networkidle password=private-example"}}}' '{"testStepFinished":{"testStepResult":{"status":"FAILED","message":"later error"}}}' '{"truncated":' > "$KOGEN_ACCEPTANCE_REPORT"; echo .F--; sleep 30`
+	_, restore := ContractShapeAcceptanceDeadline(time.Second)
+	defer restore()
+	r := p.readiness()
+	r.BoundShapeAcceptance = true
+	s, _ := p.session()
+	_, err := r.Check(context.Background(), s, fixtureSlug)
+	e, ok := sys.AsError(err)
+	if !ok || e.Reason != "not_ready" {
+		t.Fatalf("expected timeout refusal, got %v", err)
+	}
+	text := strings.Join(e.Lines, "\n")
+	if !strings.Contains(text, "waiting for networkidle password=[REDACTED]") || strings.Contains(text, "private-example") || strings.Contains(text, "later error") {
+		t.Fatalf("wrong timeout evidence %q", text)
+	}
+}

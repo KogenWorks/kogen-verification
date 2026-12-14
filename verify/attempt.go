@@ -149,7 +149,8 @@ type stepTimeout struct {
 	// unknown: the group's disappearance could not be observed after the stop.
 	unknown bool
 	// stepTimes are the slowest Cucumber steps of a timed-out acceptance step's report.
-	stepTimes []timedEntry
+	stepTimes    []timedEntry
+	firstFailure string
 }
 
 func (e *stepTimeout) Error() string {
@@ -383,6 +384,13 @@ func (a *Attempt) refuseShapeTimeout(timeout *stepTimeout, limit time.Duration) 
 	lines := []string{
 		fmt.Sprintf("acceptance timed out: command exceeds the %d-second limit", int(limit/time.Second)),
 		fmt.Sprintf("Acceptance ran for %s before it was stopped with its process group.", fmtSeconds(st.DurationMS)),
+	}
+	if timeout.firstFailure != "" {
+		lines = append(lines, "First failure recorded before the timeout:")
+		lines = append(lines, strings.Split(timeout.firstFailure, "\n")...)
+	}
+	if len(timeout.stepTimes) > 0 {
+		lines = append(lines, stepTimeLines(timeout.stepTimes)...)
 	}
 	if out := strings.TrimSpace(st.Output); out != "" {
 		lines = append(lines, "Its output before it was stopped (stdout and stderr, secrets masked):")
