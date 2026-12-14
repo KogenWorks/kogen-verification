@@ -109,10 +109,11 @@ func Fix(ctx context.Context, s *sys.Session, in Input) error {
 }
 
 type item struct {
-	name    string
-	kind    string // setup, acceptance, model, check
-	command string
-	report  string
+	name          string
+	kind          string // setup, acceptance, model, check
+	command       string
+	report        string
+	parallelGroup string // opt-in from the validated project check
 }
 
 // Terminal causes of an aborted pass, as logged by the pass_aborted event.
@@ -176,8 +177,8 @@ func Verify(ctx context.Context, s *sys.Session, in Input) (Pass, error) {
 // verify runs one pass over the current candidate (VER-6, VER-7, VER-9): the exact clean
 // candidate tree is materialized into a `kogen-verify-*` scratch directory with a synthetic
 // Git; setup commands run in order, then acceptance, the applicable model, maintained models, maintained features in supplied
-// order, and the project's checks in declaration order, stopping between items at the first definitive red. The
-// later items are named in NotRun. Files that changed in the scratch inputs or in the
+// order, and project checks with results in declaration order. A concurrent group stops at the first
+// definitive red, retaining later work as speculative, cancelled, or not run. Files that changed in the scratch inputs or in the
 // checkout while the checks ran make the pass not green. The scratch directory is removed
 // whatever happens.
 func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass, error) {
@@ -199,25 +200,25 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 
 	var items []item
 	for i, cmd := range in.Config.Setup {
-		items = append(items, item{fmt.Sprintf("setup-%d", i+1), "setup", cmd, ""})
+		items = append(items, item{name: fmt.Sprintf("setup-%d", i+1), kind: "setup", command: cmd})
 	}
 	if in.Stage != nil {
 		for i, cmd := range in.Stage.Checks {
-			items = append(items, item{fmt.Sprintf("stage-%s-%d", in.Stage.ID, i+1), "check", cmd, ""})
+			items = append(items, item{name: fmt.Sprintf("stage-%s-%d", in.Stage.ID, i+1), kind: "check", command: cmd})
 		}
 	} else {
-		items = append(items, item{"acceptance", "acceptance", "", ""})
+		items = append(items, item{name: "acceptance", kind: "acceptance"})
 		if model != nil {
-			items = append(items, item{"model", "model", "", ""})
+			items = append(items, item{name: "model", kind: "model"})
 		}
 		for _, m := range in.MaintainedModels {
-			items = append(items, item{m.Path, "maintained", "", ""})
+			items = append(items, item{name: m.Path, kind: "maintained"})
 		}
 		for _, f := range in.MaintainedFeatures {
-			items = append(items, item{f, "feature", "", ""})
+			items = append(items, item{name: f, kind: "feature"})
 		}
 		for _, c := range in.Config.Checks {
-			items = append(items, item{c.Name, "check", c.Run, ""})
+			items = append(items, item{name: c.Name, kind: "check", command: c.Run, parallelGroup: c.ParallelGroup})
 		}
 	}
 
@@ -315,11 +316,8 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				tr.start = time.Now()
 			}
 			tr.item = it.name
-			if !effective && !checkDependency && in.Stage == nil && it.kind == "check" && independentGo(it.command, s) && attemptFrom(ctx) == nil {
-				end := index + 1
-				for end < len(items) && items[end].kind == "check" && independentGo(items[end].command, s) {
-					end++
-				}
+			if !effective && !checkDependency && in.Stage == nil && it.kind == "check" && attemptFrom(ctx) == nil {
+				end := cohortEnd(items, index, s)
 				if end-index > 1 {
 					parallelIn := in
 					parallelIn.Log = &lockedLogger{inner: in.Log}

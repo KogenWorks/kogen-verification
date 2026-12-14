@@ -10,6 +10,34 @@ It is a component of [Kogen](https://github.com/KogenAI/kogen), which pins an ex
 - `cmd/setup-tools`: the setup command that installs Cucumber and Quint for the tests.
 - `verify`: verification passes, readiness and feasibility checks, probes, the Cucumber and Quint tools, reports and evidence.
 
+## Running independent checks together
+
+In `.kogen/project.yaml`, give adjacent checks the same `parallel_group` only
+when they can share a checkout without changing each other's inputs, files or
+services. Keep prerequisites outside the group.
+
+```yaml
+version: 1
+commands:
+  checks:
+    - name: format
+      run: 'mix format --check-formatted'
+      parallel_group: quality
+    - name: go-test
+      run: '(cd cli && go test ./...)'
+      parallel_group: quality
+```
+
+Verification waits for setup and acceptance, then starts grouped checks
+together. It records results in declaration order. The first failure in that
+order stops the pass. Later checks in the group may already have finished or
+be cancelled. Their diagnostics remain available separately.
+
+Stage gates, timed approval attempts, passes reordered for earlier failures
+and passes with dependencies between checks run sequentially. Ungrouped
+checks keep their existing behavior, including automatic overlap for eligible
+adjacent Go build and vet commands.
+
 ## Testing
 
 ### Prerequisites

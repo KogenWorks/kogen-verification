@@ -11,6 +11,22 @@ import (
 	"github.com/KogenAI/kogen-loop/sys"
 )
 
+// cohortEnd returns the exclusive end of the consecutive checks that may
+// overlap. Explicit groups never merge with each other or with implicit Go
+// checks. An ungrouped command that is not known to be independent runs alone.
+func cohortEnd(items []item, start int, s *sys.Session) int {
+	group := items[start].parallelGroup
+	end := start
+	for end < len(items) {
+		it := items[end]
+		if it.kind != "check" || it.parallelGroup != group || (group == "" && !independentGo(it.command, s)) {
+			break
+		}
+		end++
+	}
+	return max(start+1, end)
+}
+
 // independentGo recognizes only the standard, test-free Go invocations.
 func independentGo(command string, s *sys.Session) bool {
 	switch command {
