@@ -586,5 +586,5 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		}
 		return Acceptance{}, err
 	}
-	return Account(root, feature, expected, report, r.Status, r.Output), nil
+	return accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx)), nil
 }

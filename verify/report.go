@@ -89,8 +89,12 @@ type Acceptance struct {
 // (relative to root) against the Cucumber Messages report at report and the command's exit
 // status and output.
 func Account(root, feature string, expected []project.Scenario, report string, status int, output string) Acceptance {
+	return accountRun(root, feature, expected, report, status, output, nil)
+}
+
+func accountRun(root, feature string, expected []project.Scenario, report string, status int, output string, attempt *Attempt) Acceptance {
 	base := Acceptance{Status: status, Output: output, Scenarios: []ScenarioResult{}, Problems: []string{}, BindingProblems: []string{}}
-	cases, problem := readReport(root, report)
+	cases, problem, hook := readReport(root, report)
 	if problem != "" {
 		base.Problems = []string{problem + ": the acceptance command exited " + itoa(status) + "; its output:\n" + Diagnostic(output)}
 		for _, e := range expected {
@@ -159,6 +163,9 @@ func Account(root, feature string, expected []project.Scenario, report string, s
 		base.Problems = append(scenProblems, unexpected...)
 	case status != 0:
 		base.Problems = []string{fmt.Sprintf("exit %d with all scenarios passed", status)}
+	}
+	if hook != "" {
+		base.Problems = append([]string{"report_hook_failed: " + Diagnostic(attempt.Redact(hook))}, base.Problems...)
 	}
 	for _, c := range cases {
 		for _, p := range c.binding {
@@ -260,10 +267,10 @@ type astNode struct {
 	step    bool
 }
 
-func readReport(root, report string) (cases []reportCase, problem string) {
+func readReport(root, report string) (cases []reportCase, problem, hook string) {
 	text, err := os.ReadFile(report)
 	if err != nil {
-		return nil, "report_missing"
+		return nil, "report_missing", ""
 	}
 	var msgs []jmap
 	for _, line := range strings.Split(string(text), "\n") {
@@ -272,16 +279,16 @@ func readReport(root, report string) (cases []reportCase, problem string) {
 		}
 		var m any
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
-			return nil, "report_invalid"
+			return nil, "report_invalid", ""
 		}
 		obj, ok := m.(jmap)
 		if !ok {
-			return nil, "report_invalid"
+			return nil, "report_invalid", ""
 		}
 		msgs = append(msgs, obj)
 	}
 	if len(msgs) == 0 {
-		return nil, "report_invalid"
+		return nil, "report_invalid", ""
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -291,7 +298,35 @@ func readReport(root, report string) (cases []reportCase, problem string) {
 			cases, problem = nil, "report_invalid"
 		}
 	}()
-	return accountCases(root, msgs), ""
+	cases, hook = accountCases(root, msgs)
+	return cases, "", hook
+}
+
+// BeforeAll can fail before the first test case exists. AfterAll can fail
+// after every case passes. Keep both independent of scenario accounting.
+func runHookFailure(hook any, failure jmap) string {
+	if failure == nil {
+		return ""
+	}
+	where := "run hook"
+	switch get(hook, "type") {
+	case "BEFORE_TEST_RUN":
+		where = "BeforeAll"
+	case "AFTER_TEST_RUN":
+		where = "AfterAll"
+	}
+	ref := get(hook, "sourceReference")
+	if uri := str0(get(ref, "uri")); uri != "" {
+		where += " at " + uri
+		if line, ok := get(ref, "location", "line").(float64); ok {
+			where += fmt.Sprintf(" line %d", int(line))
+		}
+	}
+	msg := str0(get(failure, "result", "message"))
+	if msg == "" {
+		msg = str0(get(failure, "result", "exception", "message"))
+	}
+	return trimTrailing(where + " failed\n" + msg)
 }
 
 type stepResult struct {
@@ -299,7 +334,9 @@ type stepResult struct {
 	result        any
 }
 
-func accountCases(root string, msgs []jmap) []reportCase {
+func accountCases(root string, msgs []jmap) ([]reportCase, string) {
+	runHooks := map[string]string{}
+	var failedHook jmap
 	lines := map[string]astNode{}
 	pickles, tcases, hooks := map[string]any{}, map[string]any{}, map[string]any{}
 	started := map[string]string{}
@@ -321,6 +358,12 @@ func accountCases(root string, msgs []jmap) []reportCase {
 		}
 		if h, ok := m["hook"].(jmap); ok {
 			hooks[str(h["id"])] = h
+		}
+		if h, ok := m["testRunHookStarted"].(jmap); ok {
+			runHooks[str0(h["id"])] = str0(h["hookId"])
+		}
+		if f, ok := m["testRunHookFinished"].(jmap); ok && failedHook == nil && get(f, "result", "status") == "FAILED" {
+			failedHook = f
 		}
 		if d, ok := m["stepDefinition"].(jmap); ok {
 			if ref, ok := get(d, "sourceReference").(jmap); ok {
@@ -408,7 +451,8 @@ func accountCases(root string, msgs []jmap) []reportCase {
 		}
 		out = append(out, c)
 	}
-	return out
+	hookID := runHooks[str0(failedHook["testRunHookStartedId"])]
+	return out, runHookFailure(hooks[hookID], failedHook)
 }
 
 // failurePhase classifies a failed case by its first FAILED test step, using Cucumber's
