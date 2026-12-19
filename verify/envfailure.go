@@ -53,6 +53,27 @@ func isDashNotFound(line string) bool {
 	return ok && name != ""
 }
 
+// isEnvNotFound reports whether line is the env program's missing-command line:
+// "env: ", a nonempty command name (unquoted or wrapped in matching single quotes)
+// and ": No such file or directory".
+func isEnvNotFound(line string) bool {
+	rest, ok := strings.CutPrefix(line, "env: ")
+	if !ok {
+		return false
+	}
+	name, ok := strings.CutSuffix(rest, ": No such file or directory")
+	if !ok || name == "" {
+		return false
+	}
+	if strings.HasPrefix(name, "'") || strings.HasSuffix(name, "'") {
+		if len(name) < 2 || !strings.HasPrefix(name, "'") || !strings.HasSuffix(name, "'") {
+			return false
+		}
+		name = name[1 : len(name)-1]
+	}
+	return name != ""
+}
+
 func containsAny(line string, phrases []string) bool {
 	for _, p := range phrases {
 		if strings.Contains(line, p) {
@@ -100,6 +121,9 @@ func EnvFailure(r CommandResult) (string, bool) {
 		}
 		// The suffix follows the name of the command the shell could not find.
 		if prefix, ok := strings.CutSuffix(line, shellNotFoundSuffix); ok && prefix != "" {
+			return line, true
+		}
+		if isEnvNotFound(line) {
 			return line, true
 		}
 		if isDashNotFound(line) {

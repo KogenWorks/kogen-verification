@@ -10,6 +10,13 @@ func TestEnvFailure(t *testing.T) {
 		result CommandResult
 		want   string
 	}{
+		{"env linux quoted", CommandResult{Status: 127, Output: "env: 'cargo': No such file or directory"}, "env: 'cargo': No such file or directory"},
+		{"env macos unquoted", CommandResult{Status: 127, Output: "env: quint: No such file or directory"}, "env: quint: No such file or directory"},
+		{"env padded after compiler output", CommandResult{Status: 127, Output: "main.go:3:1: syntax error\ncompiling ./pkg\n  env: 'mise': No such file or directory  \n"}, "env: 'mise': No such file or directory"},
+		{"env inside failing test", CommandResult{Status: 1, Output: "--- FAIL: TestHelper (0.00s)\n    env: cargo: No such file or directory\nFAIL\n"}, ""},
+		{"env zero status", CommandResult{Status: 0, Output: "env: cargo: No such file or directory"}, ""},
+		{"env empty name", CommandResult{Status: 127, Output: "env: : No such file or directory\nenv: '': No such file or directory"}, ""},
+		{"env unmatched quote", CommandResult{Status: 127, Output: "env: 'cargo: No such file or directory\nenv: cargo': No such file or directory\nenv: ': No such file or directory"}, ""},
 		{"compiler quota", CommandResult{Status: 1, Output: "# example.com/m\ncompile: writing output: write $WORK/b132/_pkg_.a: disk quota exceeded\nFAIL\texample.com/m [build failed]\n"}, "compile: writing output: write $WORK/b132/_pkg_.a: disk quota exceeded"},
 		{"quota mixed case", CommandResult{Status: 1, Output: "  Disk Quota Exceeded  \n"}, "Disk Quota Exceeded"},
 		{"quota uppercase suffix", CommandResult{Status: 1, Output: "cp: error writing out.bin: DISK QUOTA EXCEEDED\n"}, "cp: error writing out.bin: DISK QUOTA EXCEEDED"},
