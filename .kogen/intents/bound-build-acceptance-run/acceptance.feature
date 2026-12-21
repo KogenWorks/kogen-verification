@@ -1,9 +1,9 @@
 Feature: Bound build acceptance runs with a deadline
-  This feature verifies that Build verification bounds the acceptance command with buildAcceptanceDeadline (20 minutes by default), stops its process group when the limit passes, and returns a failed acceptance pass with scenario, failure, and output feedback instead of a runner error.
+  This feature verifies that Build verification bounds the acceptance command with buildAcceptanceDeadline (30 minutes by default), stops its process group when the limit passes, and returns a failed acceptance pass with scenario, failure, and output feedback instead of a runner error.
 
-  Scenario: Default build acceptance deadline is 20 minutes
+  Scenario: Default build acceptance deadline is 30 minutes
     When bound-build-acceptance-run: the uncontracted build acceptance deadline is read
-    Then bound-build-acceptance-run: the build acceptance deadline is 20 minutes
+    Then bound-build-acceptance-run: the build acceptance deadline is 30 minutes
 
   Scenario: Timed-out build acceptance fails the pass with scenario and failure feedback and stops child processes
     When bound-build-acceptance-run: Verify runs with a 300 ms deadline and an acceptance command that records a child pid, writes a report ending in failed scenario "Cards section" with message "card count mismatch", and sleeps

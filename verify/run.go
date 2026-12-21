@@ -354,7 +354,8 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			}
 			switch it.kind {
 			case "acceptance":
-				a, err := RunAcceptance(ctx, s, scratch, in.Tools, in.Intent.Slug, in.acceptanceRun(), report, in.Evidence, in.Log)
+				acceptanceCtx := withAcceptanceLimit(ctx, resolveAcceptanceLimit(in.Config))
+				a, err := RunAcceptance(acceptanceCtx, s, scratch, in.Tools, in.Intent.Slug, in.acceptanceRun(), report, in.Evidence, in.Log)
 				if err != nil {
 					return nil, false, tr.fail(causeRunner, err)
 				}
@@ -368,7 +369,8 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				featureIndex := slices.Index(in.MaintainedFeatures, it.name)
 				featureReport := fmt.Sprintf("%s-feature-%d.ndjson", report, featureIndex+1)
 				os.Remove(featureReport)
-				a, err := runFeature(ctx, s, scratch, in.Tools, it.name, in.acceptanceRun(), featureReport, in.Evidence, in.Log, true)
+				acceptanceCtx := withAcceptanceLimit(ctx, resolveAcceptanceLimit(in.Config))
+				a, err := runFeature(acceptanceCtx, s, scratch, in.Tools, it.name, in.acceptanceRun(), featureReport, in.Evidence, in.Log, true)
 				if err != nil {
 					return nil, false, tr.fail(causeRunner, err)
 				}
@@ -545,6 +547,13 @@ func RunAcceptance(ctx context.Context, s *sys.Session, root string, tools Tools
 	return runFeature(ctx, s, root, tools, project.FeaturePath(slug), command, report, ev, log, false)
 }
 
+func resolveAcceptanceLimit(cfg *project.Config) acceptanceLimit {
+	if cfg == nil || cfg.Acceptance == nil || !cfg.Acceptance.TimeoutExplicit {
+		return acceptanceLimit{timeout: buildAcceptanceDeadline}
+	}
+	return acceptanceLimit{timeout: cfg.Acceptance.Timeout, explicit: true}
+}
+
 func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, feature, command, report string, ev Evidence, log Logger, maintained bool) (Acceptance, error) {
 	count(ev, "acceptance")
 	text, err := os.ReadFile(filepath.Join(root, feature))
@@ -587,7 +596,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		return Acceptance{}, err
 	}
 	if r.TimedOut {
-		return timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx)), nil
+		return timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx)), nil
 	}
 	acc := accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx))
 	if reportStopped && len(acc.Problems) > 0 {
@@ -596,15 +605,19 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 	return acc, nil
 }
 
-func timedOutAcceptance(report string, r sys.Result, wallMS int64, endedAt string, attempt *Attempt) Acceptance {
+func timedOutAcceptance(report string, r sys.Result, wallMS int64, endedAt string, attempt *Attempt, lim acceptanceLimit) Acceptance {
 	status := r.Status
 	if status == 0 {
 		status = 1
 	}
 	times, failure, lastScenario := readStoppedReport(report, endedAt)
-	lines := []string{
-		fmt.Sprintf("acceptance timed out after %s (limit %s) and was stopped with its process group", fmtSeconds(wallMS), buildAcceptanceDeadline),
+	var headline string
+	if lim.explicit {
+		headline = fmt.Sprintf("acceptance timed out after %s (limit %s, from acceptance.timeout) and was stopped with its process group", fmtSeconds(wallMS), lim.timeout)
+	} else {
+		headline = fmt.Sprintf("acceptance timed out after %s (limit %s, the default; set acceptance.timeout in .kogen/project.yaml to raise it, or none to remove it) and was stopped with its process group", fmtSeconds(wallMS), lim.timeout)
 	}
+	lines := []string{headline}
 	if lastScenario != "" {
 		lines = append(lines, "Last started scenario: "+attempt.Redact(lastScenario))
 	}

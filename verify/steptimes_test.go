@@ -186,8 +186,8 @@ func TestShapeTimeoutKeepsFirstRecordedFailure(t *testing.T) {
 }
 
 func TestBuildAcceptanceDeadlineDefault(t *testing.T) {
-	if buildAcceptanceDeadline != 20*time.Minute {
-		t.Fatalf("got buildAcceptanceDeadline = %v, want %v", buildAcceptanceDeadline, 20*time.Minute)
+	if buildAcceptanceDeadline != 30*time.Minute {
+		t.Fatalf("got buildAcceptanceDeadline = %v, want %v", buildAcceptanceDeadline, 30*time.Minute)
 	}
 }
 
@@ -218,7 +218,7 @@ func TestBuildAcceptanceTimeout(t *testing.T) {
 					shellQuote(pidFile),
 				)
 			},
-			wantContains: []string{"acceptance timed out", "Cards section", "card count mismatch"},
+			wantContains: []string{"acceptance timed out", "the default", "set acceptance.timeout in .kogen/project.yaml", "Cards section", "card count mismatch"},
 			checkChild:   true,
 		},
 		{
@@ -227,7 +227,7 @@ func TestBuildAcceptanceTimeout(t *testing.T) {
 				t.Helper()
 				return "sleep 600"
 			},
-			wantContains: []string{"acceptance timed out", "wrote no output"},
+			wantContains: []string{"acceptance timed out", "the default", "set acceptance.timeout in .kogen/project.yaml", "wrote no output"},
 		},
 	}
 
@@ -283,5 +283,262 @@ func TestBuildAcceptanceTimeout(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBuildAcceptanceConfiguredLimit(t *testing.T) {
+	cases := []struct {
+		name            string
+		defaultLimit    time.Duration
+		timeout         time.Duration
+		timeoutExplicit bool
+		setupRun        func(t *testing.T, p *proj) string
+		wantGreen       bool
+		wantFailing     []string
+		wantContains    []string
+	}{
+		{
+			name:            "explicit duration bounds Verify and names acceptance.timeout",
+			defaultLimit:    30 * time.Minute,
+			timeout:         300 * time.Millisecond,
+			timeoutExplicit: true,
+			setupRun: func(t *testing.T, p *proj) string {
+				t.Helper()
+				featureText := "Feature: Cards\n  Scenario: Cards section\n    Then the cards load\n"
+				expected, err := project.ParseGherkin(featureText)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reportPath := writeReport(t, p.Aux, "cards.ndjson", simpleMessages(
+					project.FeaturePath(fixtureSlug),
+					expected,
+					reportOpts{results: []obj{{"status": "FAILED", "message": "card count mismatch"}}},
+				))
+				return fmt.Sprintf(`cp %s "$KOGEN_ACCEPTANCE_REPORT"; sleep 600`, shellQuote(reportPath))
+			},
+			wantGreen:    false,
+			wantFailing:  []string{"acceptance"},
+			wantContains: []string{"limit 300ms, from acceptance.timeout", "Cards section", "card count mismatch"},
+		},
+		{
+			name:            "unset setting uses buildAcceptanceDeadline and names default",
+			defaultLimit:    300 * time.Millisecond,
+			timeout:         project.DefaultAcceptanceTimeout,
+			timeoutExplicit: false,
+			setupRun: func(t *testing.T, _ *proj) string {
+				t.Helper()
+				return "sleep 600"
+			},
+			wantGreen:    false,
+			wantFailing:  []string{"acceptance"},
+			wantContains: []string{"limit 300ms, the default; set acceptance.timeout in .kogen/project.yaml to raise it, or none to remove it"},
+		},
+		{
+			name:            "explicit none removes the limit",
+			defaultLimit:    300 * time.Millisecond,
+			timeout:         0,
+			timeoutExplicit: true,
+			setupRun: func(t *testing.T, p *proj) string {
+				t.Helper()
+				return fmt.Sprintf(`sleep 1; cp %s "$KOGEN_ACCEPTANCE_REPORT"`, shellQuote(p.Green))
+			},
+			wantGreen:   true,
+			wantFailing: []string{},
+		},
+		{
+			name:            "explicit duration replaces shorter default",
+			defaultLimit:    300 * time.Millisecond,
+			timeout:         5 * time.Second,
+			timeoutExplicit: true,
+			setupRun: func(t *testing.T, p *proj) string {
+				t.Helper()
+				return fmt.Sprintf(`sleep 1; cp %s "$KOGEN_ACCEPTANCE_REPORT"`, shellQuote(p.Green))
+			},
+			wantGreen:   true,
+			wantFailing: []string{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newProj(t)
+			p.Config.Acceptance.Run = tc.setupRun(t, p)
+			p.Config.Acceptance.Timeout = tc.timeout
+			p.Config.Acceptance.TimeoutExplicit = tc.timeoutExplicit
+
+			old := buildAcceptanceDeadline
+			buildAcceptanceDeadline = tc.defaultLimit
+			defer func() { buildAcceptanceDeadline = old }()
+
+			s, _ := p.session()
+			in := p.input(1)
+			in.RunDir = filepath.Join(p.Aux, "run")
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			began := time.Now()
+			pass, err := Verify(ctx, s, in)
+			elapsed := time.Since(began)
+
+			if err != nil {
+				t.Fatalf("got err = %v, want nil", err)
+			}
+			if elapsed >= 10*time.Second {
+				t.Fatalf("got elapsed = %v, want < 10s", elapsed)
+			}
+			if pass.Green != tc.wantGreen {
+				t.Fatalf("got pass.Green = %v, want %v (feedback: %s)", pass.Green, tc.wantGreen, pass.Feedback(p.Config.Acceptance.Run, ""))
+			}
+			if !slices.Equal(pass.Failing, tc.wantFailing) {
+				t.Fatalf("got pass.Failing = %v, want %v", pass.Failing, tc.wantFailing)
+			}
+			fb := pass.Feedback(p.Config.Acceptance.Run, "")
+			for _, want := range tc.wantContains {
+				if !strings.Contains(fb, want) {
+					t.Errorf("feedback missing %q:\n%s", want, fb)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveAcceptanceLimit(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  *project.Config
+		want acceptanceLimit
+	}{
+		{
+			name: "nil config uses buildAcceptanceDeadline",
+			cfg:  nil,
+			want: acceptanceLimit{timeout: 30 * time.Minute, explicit: false},
+		},
+		{
+			name: "nil acceptance uses buildAcceptanceDeadline",
+			cfg:  &project.Config{},
+			want: acceptanceLimit{timeout: 30 * time.Minute, explicit: false},
+		},
+		{
+			name: "unset acceptance timeout uses buildAcceptanceDeadline",
+			cfg:  &project.Config{Acceptance: &project.Acceptance{Timeout: 5 * time.Second, TimeoutExplicit: false}},
+			want: acceptanceLimit{timeout: 30 * time.Minute, explicit: false},
+		},
+		{
+			name: "explicit duration replaces buildAcceptanceDeadline",
+			cfg:  &project.Config{Acceptance: &project.Acceptance{Timeout: 5 * time.Second, TimeoutExplicit: true}},
+			want: acceptanceLimit{timeout: 5 * time.Second, explicit: true},
+		},
+		{
+			name: "explicit none sets zero timeout",
+			cfg:  &project.Config{Acceptance: &project.Acceptance{Timeout: 0, TimeoutExplicit: true}},
+			want: acceptanceLimit{timeout: 0, explicit: true},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveAcceptanceLimit(tc.cfg); got != tc.want {
+				t.Fatalf("got resolveAcceptanceLimit() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTimedOutAcceptanceFeedbackFormat(t *testing.T) {
+	featureText := "Feature: Cards\n  Scenario: Cards section\n    Then the cards load\n"
+	expected, err := project.ParseGherkin(featureText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := writeReport(t, t.TempDir(), "cards.ndjson", simpleMessages(
+		project.FeaturePath(fixtureSlug),
+		expected,
+		reportOpts{results: []obj{{"status": "FAILED", "message": "card count mismatch"}}},
+	))
+	cases := []struct {
+		name         string
+		lim          acceptanceLimit
+		wantHeadline string
+	}{
+		{
+			name:         "default limit names acceptance.timeout guidance",
+			lim:          acceptanceLimit{timeout: 30 * time.Minute, explicit: false},
+			wantHeadline: "acceptance timed out after 1800.0s (limit 30m0s, the default; set acceptance.timeout in .kogen/project.yaml to raise it, or none to remove it) and was stopped with its process group",
+		},
+		{
+			name:         "explicit limit names acceptance.timeout",
+			lim:          acceptanceLimit{timeout: 15 * time.Second, explicit: true},
+			wantHeadline: "acceptance timed out after 15.0s (limit 15s, from acceptance.timeout) and was stopped with its process group",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wallMS := tc.lim.timeout.Milliseconds()
+			acc := timedOutAcceptance(report, sys.Result{Status: 1, Output: "partial progress line"}, wallMS, "2026-12-21T15:30:00Z", nil, tc.lim)
+			if len(acc.Problems) != 1 {
+				t.Fatalf("got %d problems, want 1: %v", len(acc.Problems), acc.Problems)
+			}
+			got := acc.Problems[0]
+			firstLine, _, _ := strings.Cut(got, "\n")
+			if firstLine != tc.wantHeadline {
+				t.Fatalf("got headline = %q, want %q", firstLine, tc.wantHeadline)
+			}
+			for _, want := range []string{
+				"Last started scenario: Cards section",
+				"First failure recorded before the timeout:",
+				"card count mismatch",
+				"Its output before it was stopped (stdout and stderr, secrets masked):",
+				"partial progress line",
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("feedback missing %q:\n%s", want, got)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildAcceptanceMaintainedFeatureUsesConfiguredLimit(t *testing.T) {
+	p := newProj(t)
+	maintainedPath := "spec/maintained.feature"
+	featureText := "Feature: Maintained\n  Scenario: Maintained check\n    Then it holds\n"
+	p.write(maintainedPath, featureText)
+	p.commit("add maintained feature")
+
+	p.Config.Acceptance.Run = fmt.Sprintf(
+		`if [ "$KOGEN_ACCEPTANCE_FEATURES" = %s ]; then sleep 600; else cp %s "$KOGEN_ACCEPTANCE_REPORT"; fi`,
+		shellQuote(maintainedPath),
+		shellQuote(p.Green),
+	)
+	p.Config.Acceptance.Timeout = 300 * time.Millisecond
+	p.Config.Acceptance.TimeoutExplicit = true
+
+	s, _ := p.session()
+	in := p.input(1)
+	in.MaintainedFeatures = []string{maintainedPath}
+	in.RunDir = filepath.Join(p.Aux, "run")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	began := time.Now()
+	pass, err := Verify(ctx, s, in)
+	elapsed := time.Since(began)
+
+	if err != nil {
+		t.Fatalf("got err = %v, want nil", err)
+	}
+	if elapsed >= 10*time.Second {
+		t.Fatalf("got elapsed = %v, want < 10s", elapsed)
+	}
+	if pass.Green {
+		t.Fatalf("got pass.Green = true, want false")
+	}
+	if len(pass.MaintainedFeatures) != 1 || pass.MaintainedFeatures[0].Result == nil {
+		t.Fatalf("got maintained features = %+v, want 1 result", pass.MaintainedFeatures)
+	}
+	probs := strings.Join(pass.MaintainedFeatures[0].Result.Problems, "\n")
+	if !strings.Contains(probs, "limit 300ms, from acceptance.timeout") {
+		t.Fatalf("got maintained feature problems = %q, want %q", probs, "limit 300ms, from acceptance.timeout")
 	}
 }

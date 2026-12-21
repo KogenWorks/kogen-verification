@@ -100,9 +100,9 @@ When('bound-build-acceptance-run: the uncontracted build acceptance deadline is 
   this.boundBuildAcceptanceRun = await runDriver({ BBEAR_MODE: 'default' });
 });
 
-Then('bound-build-acceptance-run: the build acceptance deadline is 20 minutes', function () {
+Then('bound-build-acceptance-run: the build acceptance deadline is 30 minutes', function () {
   const data = requireResult(this);
-  assert.equal(data.deadline_ns, 20 * 60 * 1e9, `expected buildAcceptanceDeadline to be 20 minutes, got ${data.deadline_ns} ns`);
+  assert.equal(data.deadline_ns, 30 * 60 * 1e9, `expected buildAcceptanceDeadline to be 30 minutes, got ${data.deadline_ns} ns`);
 });
 
 When('bound-build-acceptance-run: Verify runs with a {int} ms deadline and an acceptance command that records a child pid, writes a report ending in failed scenario {string} with message {string}, and sleeps',

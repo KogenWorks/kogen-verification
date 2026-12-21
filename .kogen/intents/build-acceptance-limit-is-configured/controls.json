@@ -1,0 +1,82 @@
+{
+  "correct": {
+    "files": {
+      "go.mod": "module github.com/KogenAI/kogen-verification\n\ngo 1.27.2\n\nrequire (\n\tgithub.com/KogenAI/kogen-coordinator v0.0.0-20261221152651-ccbffcc49f7f\n\tgithub.com/KogenAI/kogen-loop v0.0.0-20261111104243-16bc90355dfb\n)\n",
+      "go.sum": "github.com/KogenAI/kogen-coordinator v0.0.0-20261221152651-ccbffcc49f7f h1:8yFXGVpZglEdagyMIZ4XG7gro6ofFkfngW8jE2mKU2o=\ngithub.com/KogenAI/kogen-coordinator v0.0.0-20261221152651-ccbffcc49f7f/go.mod h1:SR9BBvnCfFrNHnL7J3D9lCicIubivffh21/q/4TXIFk=\ngithub.com/KogenAI/kogen-loop v0.0.0-20261111104243-16bc90355dfb h1:oICLvgo6hCyVYKztkJ0wTgY8Q9eSvSgIHxlEfe065dM=\ngithub.com/KogenAI/kogen-loop v0.0.0-20261111104243-16bc90355dfb/go.mod h1:yPduvTAVdxH5egqW82Uis/ZhemRb5gNSdzTll/f6bG0=\n",
+      "verify/attempt.go": {
+        "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -27,9 +27,9 @@\n // shapeAcceptanceDeadline is contracted only by focused tests, never by configuration.\n var shapeAcceptanceDeadline = StepTimeout\n \n-// buildAcceptanceDeadline bounds Build verification acceptance runs and is contracted only by\n-// focused tests, never by configuration.\n-var buildAcceptanceDeadline = 20 * time.Minute\n+// buildAcceptanceDeadline is the default bound of Build verification acceptance runs when\n+// acceptance.timeout is not configured, and is contracted only by focused tests.\n+var buildAcceptanceDeadline = 30 * time.Minute\n \n // ContractShapeAcceptanceDeadline contracts the Shape acceptance deadline for tests.\n func ContractShapeAcceptanceDeadline(d time.Duration) (time.Duration, func()) {\n"
+      },
+      "verify/env.go": {
+        "patch": "--- a/verify/env.go\n+++ b/verify/env.go\n@@ -168,6 +168,24 @@\n \treturn context.WithValue(ctx, commandTimingKey{}, t), t\n }\n \n+type acceptanceLimit struct {\n+\ttimeout  time.Duration\n+\texplicit bool\n+}\n+\n+type acceptanceLimitKey struct{}\n+\n+func withAcceptanceLimit(ctx context.Context, limit acceptanceLimit) context.Context {\n+\treturn context.WithValue(ctx, acceptanceLimitKey{}, limit)\n+}\n+\n+func acceptanceLimitFrom(ctx context.Context) acceptanceLimit {\n+\tif l, ok := ctx.Value(acceptanceLimitKey{}).(acceptanceLimit); ok {\n+\t\treturn l\n+\t}\n+\treturn acceptanceLimit{timeout: buildAcceptanceDeadline}\n+}\n+\n // run runs one command with the tools' environment next to the caller's and stops when ctx\n // is done. Under an Attempt (an approval check) the command is also one bounded, recorded step.\n // Once it returns, every process it started is swept (see runStepAs).\n@@ -230,8 +248,10 @@\n \t} else {\n \t\topts := sys.Options{Env: env, KillGroupOnExit: true}\n \t\tif markerVar == acceptanceMarker {\n-\t\t\topts.Timeout = buildAcceptanceDeadline\n-\t\t\topts.Context = ctx\n+\t\t\tif limit := acceptanceLimitFrom(ctx); limit.timeout > 0 {\n+\t\t\t\topts.Timeout = limit.timeout\n+\t\t\t\topts.Context = ctx\n+\t\t\t}\n \t\t}\n \t\tres, err = RunWatched(s, name, command, l, func() (sys.Result, error) {\n \t\t\treturn s.RunContext(ctx, script, dir, opts)\n"
+      },
+      "verify/run.go": {
+        "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -78,6 +78,13 @@\n \t\treturn \"\"\n \t}\n \treturn in.Config.Acceptance.Run\n+}\n+\n+func (in Input) acceptanceLimit() acceptanceLimit {\n+\tif in.Config.Acceptance != nil && in.Config.Acceptance.TimeoutExplicit {\n+\t\treturn acceptanceLimit{timeout: in.Config.Acceptance.Timeout, explicit: true}\n+\t}\n+\treturn acceptanceLimit{timeout: buildAcceptanceDeadline}\n }\n \n // Run is a builder round's end (VER-6): the fixers once in the checkout, then a pass.\n@@ -354,7 +361,7 @@\n \t\t\t}\n \t\t\tswitch it.kind {\n \t\t\tcase \"acceptance\":\n-\t\t\t\ta, err := RunAcceptance(ctx, s, scratch, in.Tools, in.Intent.Slug, in.acceptanceRun(), report, in.Evidence, in.Log)\n+\t\t\t\ta, err := RunAcceptance(withAcceptanceLimit(ctx, in.acceptanceLimit()), s, scratch, in.Tools, in.Intent.Slug, in.acceptanceRun(), report, in.Evidence, in.Log)\n \t\t\t\tif err != nil {\n \t\t\t\t\treturn nil, false, tr.fail(causeRunner, err)\n \t\t\t\t}\n@@ -368,7 +375,7 @@\n \t\t\t\tfeatureIndex := slices.Index(in.MaintainedFeatures, it.name)\n \t\t\t\tfeatureReport := fmt.Sprintf(\"%s-feature-%d.ndjson\", report, featureIndex+1)\n \t\t\t\tos.Remove(featureReport)\n-\t\t\t\ta, err := runFeature(ctx, s, scratch, in.Tools, it.name, in.acceptanceRun(), featureReport, in.Evidence, in.Log, true)\n+\t\t\t\ta, err := runFeature(withAcceptanceLimit(ctx, in.acceptanceLimit()), s, scratch, in.Tools, it.name, in.acceptanceRun(), featureReport, in.Evidence, in.Log, true)\n \t\t\t\tif err != nil {\n \t\t\t\t\treturn nil, false, tr.fail(causeRunner, err)\n \t\t\t\t}\n@@ -587,7 +594,7 @@\n \t\treturn Acceptance{}, err\n \t}\n \tif r.TimedOut {\n-\t\treturn timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx)), nil\n+\t\treturn timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx)), nil\n \t}\n \tacc := accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx))\n \tif reportStopped && len(acc.Problems) > 0 {\n@@ -596,14 +603,18 @@\n \treturn acc, nil\n }\n \n-func timedOutAcceptance(report string, r sys.Result, wallMS int64, endedAt string, attempt *Attempt) Acceptance {\n+func timedOutAcceptance(report string, r sys.Result, wallMS int64, endedAt string, attempt *Attempt, limit acceptanceLimit) Acceptance {\n \tstatus := r.Status\n \tif status == 0 {\n \t\tstatus = 1\n \t}\n \ttimes, failure, lastScenario := readStoppedReport(report, endedAt)\n+\tlimitText := fmt.Sprintf(\"limit %s, the default; set acceptance.timeout in .kogen/project.yaml to raise it, or none to remove it\", limit.timeout)\n+\tif limit.explicit {\n+\t\tlimitText = fmt.Sprintf(\"limit %s, from acceptance.timeout\", limit.timeout)\n+\t}\n \tlines := []string{\n-\t\tfmt.Sprintf(\"acceptance timed out after %s (limit %s) and was stopped with its process group\", fmtSeconds(wallMS), buildAcceptanceDeadline),\n+\t\tfmt.Sprintf(\"acceptance timed out after %s (%s) and was stopped with its process group\", fmtSeconds(wallMS), limitText),\n \t}\n \tif lastScenario != \"\" {\n \t\tlines = append(lines, \"Last started scenario: \"+attempt.Redact(lastScenario))\n"
+      },
+      "verify/steptimes_test.go": {
+        "patch": "--- a/verify/steptimes_test.go\n+++ b/verify/steptimes_test.go\n@@ -186,8 +186,8 @@\n }\n \n func TestBuildAcceptanceDeadlineDefault(t *testing.T) {\n-\tif buildAcceptanceDeadline != 20*time.Minute {\n-\t\tt.Fatalf(\"got buildAcceptanceDeadline = %v, want %v\", buildAcceptanceDeadline, 20*time.Minute)\n+\tif buildAcceptanceDeadline != 30*time.Minute {\n+\t\tt.Fatalf(\"got buildAcceptanceDeadline = %v, want %v\", buildAcceptanceDeadline, 30*time.Minute)\n \t}\n }\n \n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "wrong default deadline",
+      "scenario": "Default build acceptance limit is 30 minutes when unset",
+      "step": "Then build-acceptance-limit-is-configured: the build acceptance deadline is 30 minutes",
+      "files": {
+        "verify/attempt.go": {
+          "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -29,7 +29,7 @@\n \n // buildAcceptanceDeadline is the default bound of Build verification acceptance runs when\n // acceptance.timeout is not configured, and is contracted only by focused tests.\n-var buildAcceptanceDeadline = 30 * time.Minute\n+var buildAcceptanceDeadline = 20 * time.Minute\n \n // ContractShapeAcceptanceDeadline contracts the Shape acceptance deadline for tests.\n func ContractShapeAcceptanceDeadline(d time.Duration) (time.Duration, func()) {\n"
+        }
+      }
+    },
+    {
+      "name": "explicit limit ignored in favor of default",
+      "scenario": "Explicit acceptance.timeout replaces the default",
+      "step": "Then build-acceptance-limit-is-configured: Verify succeeds with a green pass",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -81,9 +81,6 @@\n }\n \n func (in Input) acceptanceLimit() acceptanceLimit {\n-\tif in.Config.Acceptance != nil && in.Config.Acceptance.TimeoutExplicit {\n-\t\treturn acceptanceLimit{timeout: in.Config.Acceptance.Timeout, explicit: true}\n-\t}\n \treturn acceptanceLimit{timeout: buildAcceptanceDeadline}\n }\n \n"
+        }
+      }
+    },
+    {
+      "name": "timeout none still applies default deadline",
+      "scenario": "Explicit acceptance.timeout of none removes the limit",
+      "step": "Then build-acceptance-limit-is-configured: Verify succeeds with a green pass",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -81,7 +81,7 @@\n }\n \n func (in Input) acceptanceLimit() acceptanceLimit {\n-\tif in.Config.Acceptance != nil && in.Config.Acceptance.TimeoutExplicit {\n+\tif in.Config.Acceptance != nil && in.Config.Acceptance.TimeoutExplicit && in.Config.Acceptance.Timeout > 0 {\n \t\treturn acceptanceLimit{timeout: in.Config.Acceptance.Timeout, explicit: true}\n \t}\n \treturn acceptanceLimit{timeout: buildAcceptanceDeadline}\n"
+        }
+      }
+    },
+    {
+      "name": "unset timeout uses Config.Acceptance.Timeout instead of buildAcceptanceDeadline",
+      "scenario": "Unset acceptance.timeout uses buildAcceptanceDeadline and names the default in feedback",
+      "step": "Then build-acceptance-limit-is-configured: Verify finishes in under 10 seconds without a runner error and Failing is \"acceptance\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -81,8 +81,8 @@\n }\n \n func (in Input) acceptanceLimit() acceptanceLimit {\n-\tif in.Config.Acceptance != nil && in.Config.Acceptance.TimeoutExplicit {\n-\t\treturn acceptanceLimit{timeout: in.Config.Acceptance.Timeout, explicit: true}\n+\tif in.Config.Acceptance != nil && (in.Config.Acceptance.TimeoutExplicit || in.Config.Acceptance.Timeout > 0) {\n+\t\treturn acceptanceLimit{timeout: in.Config.Acceptance.Timeout, explicit: in.Config.Acceptance.TimeoutExplicit}\n \t}\n \treturn acceptanceLimit{timeout: buildAcceptanceDeadline}\n }\n"
+        }
+      }
+    },
+    {
+      "name": "explicit timeout feedback omits setting name",
+      "scenario": "Explicit acceptance.timeout bounds Verify and names the setting in feedback",
+      "step": "And build-acceptance-limit-is-configured: the pass feedback contains \"limit 300ms, from acceptance.timeout\", \"Cards section\", and \"card count mismatch\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -611,7 +611,7 @@\n \ttimes, failure, lastScenario := readStoppedReport(report, endedAt)\n \tlimitText := fmt.Sprintf(\"limit %s, the default; set acceptance.timeout in .kogen/project.yaml to raise it, or none to remove it\", limit.timeout)\n \tif limit.explicit {\n-\t\tlimitText = fmt.Sprintf(\"limit %s, from acceptance.timeout\", limit.timeout)\n+\t\tlimitText = fmt.Sprintf(\"limit %s\", limit.timeout)\n \t}\n \tlines := []string{\n \t\tfmt.Sprintf(\"acceptance timed out after %s (%s) and was stopped with its process group\", fmtSeconds(wallMS), limitText),\n"
+        }
+      }
+    },
+    {
+      "name": "default timeout feedback omits default guidance",
+      "scenario": "Unset acceptance.timeout uses buildAcceptanceDeadline and names the default in feedback",
+      "step": "And build-acceptance-limit-is-configured: the pass feedback contains \"the default\" and \"set acceptance.timeout in .kogen/project.yaml\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -609,7 +609,7 @@\n \t\tstatus = 1\n \t}\n \ttimes, failure, lastScenario := readStoppedReport(report, endedAt)\n-\tlimitText := fmt.Sprintf(\"limit %s, the default; set acceptance.timeout in .kogen/project.yaml to raise it, or none to remove it\", limit.timeout)\n+\tlimitText := fmt.Sprintf(\"limit %s\", limit.timeout)\n \tif limit.explicit {\n \t\tlimitText = fmt.Sprintf(\"limit %s, from acceptance.timeout\", limit.timeout)\n \t}\n"
+        }
+      }
+    }
+  ]
+}

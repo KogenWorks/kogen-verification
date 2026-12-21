@@ -2,7 +2,7 @@
   "correct": {
     "files": {
       "verify/attempt.go": {
-        "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -34,6 +34,10 @@ func ContractShapeAcceptanceDeadline(d time.Duration) (time.Duration, func()) {\n \treturn old, func() { shapeAcceptanceDeadline = old }\n }\n \n+// buildAcceptanceDeadline is the bound of a Build verification pass's acceptance command,\n+// contracted only by focused tests, never by configuration.\n+var buildAcceptanceDeadline = 20 * time.Minute\n+\n // AttemptStep is one executed step of an approval attempt. Steps that were not reached are\n // never recorded as steps: they are only named in NotRun.\n type AttemptStep struct {\n"
+        "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -34,6 +34,10 @@ func ContractShapeAcceptanceDeadline(d time.Duration) (time.Duration, func()) {\n \treturn old, func() { shapeAcceptanceDeadline = old }\n }\n \n+// buildAcceptanceDeadline is the bound of a Build verification pass's acceptance command,\n+// contracted only by focused tests.\n+var buildAcceptanceDeadline = 30 * time.Minute\n+\n // AttemptStep is one executed step of an approval attempt. Steps that were not reached are\n // never recorded as steps: they are only named in NotRun.\n type AttemptStep struct {\n"
       },
       "verify/env.go": {
         "patch": "--- a/verify/env.go\n+++ b/verify/env.go\n@@ -222,8 +222,13 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l\n \tif a := attemptFrom(ctx); a != nil {\n \t\tres, err = a.run(ctx, s, command, script, dir, env)\n \t} else {\n+\t\topts := sys.Options{Env: env, KillGroupOnExit: true}\n+\t\tif markerVar == acceptanceMarker {\n+\t\t\topts.Timeout = buildAcceptanceDeadline\n+\t\t\topts.Context = ctx\n+\t\t}\n \t\tres, err = RunWatched(s, name, command, l, func() (sys.Result, error) {\n-\t\t\treturn s.RunContext(ctx, script, dir, sys.Options{Env: env, KillGroupOnExit: true})\n+\t\t\treturn s.RunContext(ctx, script, dir, opts)\n \t\t})\n \t\tres.Output = attemptFrom(ctx).Redact(res.Output)\n \t}\n"
@@ -18,11 +18,11 @@
   "wrong": [
     {
       "name": "wrong default deadline",
-      "scenario": "Default build acceptance deadline is 20 minutes",
-      "step": "Then bound-build-acceptance-run: the build acceptance deadline is 20 minutes",
+      "scenario": "Default build acceptance deadline is 30 minutes",
+      "step": "Then bound-build-acceptance-run: the build acceptance deadline is 30 minutes",
       "files": {
         "verify/attempt.go": {
-          "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -36,7 +36,7 @@ func ContractShapeAcceptanceDeadline(d time.Duration) (time.Duration, func()) {\n \n // buildAcceptanceDeadline is the bound of a Build verification pass's acceptance command,\n // contracted only by focused tests, never by configuration.\n-var buildAcceptanceDeadline = 20 * time.Minute\n+var buildAcceptanceDeadline = 10 * time.Minute\n \n // AttemptStep is one executed step of an approval attempt. Steps that were not reached are\n // never recorded as steps: they are only named in NotRun.\n"
+          "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -36,7 +36,7 @@ func ContractShapeAcceptanceDeadline(d time.Duration) (time.Duration, func()) {\n \n // buildAcceptanceDeadline is the bound of a Build verification pass's acceptance command,\n // contracted only by focused tests.\n-var buildAcceptanceDeadline = 30 * time.Minute\n+var buildAcceptanceDeadline = 10 * time.Minute\n \n // AttemptStep is one executed step of an approval attempt. Steps that were not reached are\n // never recorded as steps: they are only named in NotRun.\n"
         }
       }
     },

@@ -168,6 +168,24 @@ func timedContext(ctx context.Context) (context.Context, *commandTiming) {
 	return context.WithValue(ctx, commandTimingKey{}, t), t
 }
 
+type acceptanceLimit struct {
+	timeout  time.Duration
+	explicit bool
+}
+
+type acceptanceLimitKey struct{}
+
+func withAcceptanceLimit(ctx context.Context, lim acceptanceLimit) context.Context {
+	return context.WithValue(ctx, acceptanceLimitKey{}, lim)
+}
+
+func acceptanceLimitFrom(ctx context.Context) acceptanceLimit {
+	if lim, ok := ctx.Value(acceptanceLimitKey{}).(acceptanceLimit); ok {
+		return lim
+	}
+	return acceptanceLimit{timeout: buildAcceptanceDeadline}
+}
+
 // run runs one command with the tools' environment next to the caller's and stops when ctx
 // is done. Under an Attempt (an approval check) the command is also one bounded, recorded step.
 // Once it returns, every process it started is swept (see runStepAs).
@@ -230,8 +248,10 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l 
 	} else {
 		opts := sys.Options{Env: env, KillGroupOnExit: true}
 		if markerVar == acceptanceMarker {
-			opts.Timeout = buildAcceptanceDeadline
-			opts.Context = ctx
+			if lim := acceptanceLimitFrom(ctx); lim.timeout > 0 {
+				opts.Timeout = lim.timeout
+				opts.Context = ctx
+			}
 		}
 		res, err = RunWatched(s, name, command, l, func() (sys.Result, error) {
 			return s.RunContext(ctx, script, dir, opts)

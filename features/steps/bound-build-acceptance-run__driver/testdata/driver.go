@@ -55,9 +55,8 @@ func TestBoundBuildAcceptanceRunDriver(t *testing.T) {
 		case "silent_sleep":
 			p.Config.Acceptance.Run = "sleep 600"
 		}
-		old := buildAcceptanceDeadline
-		buildAcceptanceDeadline = time.Duration(deadlineMS) * time.Millisecond
-		defer func() { buildAcceptanceDeadline = old }()
+		p.Config.Acceptance.Timeout = time.Duration(deadlineMS) * time.Millisecond
+		p.Config.Acceptance.TimeoutExplicit = true
 
 		s, _ := p.session()
 		in := p.input(1)
