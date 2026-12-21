@@ -27,6 +27,10 @@ const StepTimeout = 120 * time.Second
 // shapeAcceptanceDeadline is contracted only by focused tests, never by configuration.
 var shapeAcceptanceDeadline = StepTimeout
 
+// buildAcceptanceDeadline bounds Build verification acceptance runs and is contracted only by
+// focused tests, never by configuration.
+var buildAcceptanceDeadline = 20 * time.Minute
+
 // ContractShapeAcceptanceDeadline contracts the Shape acceptance deadline for tests.
 func ContractShapeAcceptanceDeadline(d time.Duration) (time.Duration, func()) {
 	old := shapeAcceptanceDeadline

@@ -580,11 +580,48 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 	if err != nil {
 		var timeout *stepTimeout
 		if errors.As(err, &timeout) {
-			times, failure := readStoppedReport(report, timeout.step.EndedAt)
+			times, failure, _ := readStoppedReport(report, timeout.step.EndedAt)
 			timeout.stepTimes = times
 			timeout.firstFailure = Diagnostic(attemptFrom(ctx).Redact(failure))
 		}
 		return Acceptance{}, err
 	}
+	if r.TimedOut {
+		return timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx)), nil
+	}
 	return accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx)), nil
+}
+
+func timedOutAcceptance(report string, r sys.Result, wallMS int64, endedAt string, attempt *Attempt) Acceptance {
+	status := r.Status
+	if status == 0 {
+		status = 1
+	}
+	times, failure, lastScenario := readStoppedReport(report, endedAt)
+	lines := []string{
+		fmt.Sprintf("acceptance timed out after %s (limit %s) and was stopped with its process group", fmtSeconds(wallMS), buildAcceptanceDeadline),
+	}
+	if lastScenario != "" {
+		lines = append(lines, "Last started scenario: "+attempt.Redact(lastScenario))
+	}
+	if failure != "" {
+		lines = append(lines, "First failure recorded before the timeout:")
+		lines = append(lines, strings.Split(Diagnostic(attempt.Redact(failure)), "\n")...)
+	}
+	if len(times) > 0 {
+		lines = append(lines, stepTimeLines(times)...)
+	}
+	if out := strings.TrimSpace(r.Output); out != "" {
+		lines = append(lines, "Its output before it was stopped (stdout and stderr, secrets masked):")
+		lines = append(lines, strings.Split(Diagnostic(out), "\n")...)
+	} else {
+		lines = append(lines, "It wrote no output before it was stopped.")
+	}
+	return Acceptance{
+		Status:          status,
+		Output:          r.Output,
+		Scenarios:       []ScenarioResult{},
+		Problems:        []string{strings.Join(lines, "\n")},
+		BindingProblems: []string{},
+	}
 }

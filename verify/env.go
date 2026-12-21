@@ -221,8 +221,13 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l 
 	if a := attemptFrom(ctx); a != nil {
 		res, err = a.run(ctx, s, command, script, dir, env)
 	} else {
+		opts := sys.Options{Env: env, KillGroupOnExit: true}
+		if markerVar == acceptanceMarker {
+			opts.Timeout = buildAcceptanceDeadline
+			opts.Context = ctx
+		}
 		res, err = RunWatched(s, name, command, l, func() (sys.Result, error) {
-			return s.RunContext(ctx, script, dir, sys.Options{Env: env, KillGroupOnExit: true})
+			return s.RunContext(ctx, script, dir, opts)
 		})
 		res.Output = attemptFrom(ctx).Redact(res.Output)
 	}

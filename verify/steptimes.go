@@ -37,16 +37,16 @@ type pendingEntry struct {
 // instant the acceptance step ended), never below 0. The result is slowest first, equal wall
 // times in the order their first message appears, and holds at most five entries.
 func readStepTimes(report, endedAt string) []timedEntry {
-	times, _ := readStoppedReport(report, endedAt)
+	times, _, _ := readStoppedReport(report, endedAt)
 	return times
 }
 
 // Progress output may contain only dots until the runner finishes. A complete
 // failure event before a truncated final line is useful even without timing.
-func readStoppedReport(report, endedAt string) ([]timedEntry, string) {
+func readStoppedReport(report, endedAt string) ([]timedEntry, string, string) {
 	text, err := os.ReadFile(report)
 	if err != nil {
-		return nil, ""
+		return nil, "", ""
 	}
 	end, endErr := time.Parse(time.RFC3339Nano, endedAt)
 	var msgs []jmap
@@ -83,6 +83,7 @@ func readStoppedReport(report, endedAt string) ([]timedEntry, string) {
 	}
 	runStarted := map[string]string{} // testRunHookStarted id -> its entry key
 	caseOf := map[string]string{}     // testCaseStarted id -> test case id
+	var startedCases []string
 	testCases, pickles, hooks := map[string]jmap{}, map[string]jmap{}, map[string]jmap{}
 	lines := map[string]astNode{}
 	for _, m := range msgs {
@@ -104,7 +105,9 @@ func readStoppedReport(report, endedAt string) ([]timedEntry, string) {
 			hooks[str0(h["id"])] = h
 		}
 		if c, ok := m["testCaseStarted"].(jmap); ok {
-			caseOf[str0(c["id"])] = str0(c["testCaseId"])
+			tcID := str0(c["testCaseId"])
+			caseOf[str0(c["id"])] = tcID
+			startedCases = append(startedCases, tcID)
 		}
 		if s, ok := m["testStepStarted"].(jmap); ok {
 			e := entry("step:" + str0(s["testCaseStartedId"]) + "/" + str0(s["testStepId"]))
@@ -209,7 +212,16 @@ func readStoppedReport(report, endedAt string) ([]timedEntry, string) {
 	if len(out) > maxStepTimeLines {
 		out = out[:maxStepTimeLines]
 	}
-	return out, failure
+	var lastScenario string
+	for i := len(startedCases) - 1; i >= 0; i-- {
+		if tc := testCases[startedCases[i]]; tc != nil {
+			if name := str0(pickles[str0(tc["pickleId"])]["name"]); name != "" {
+				lastScenario = name
+				break
+			}
+		}
+	}
+	return out, failure, lastScenario
 }
 
 func timestampOf(v any) *time.Time {

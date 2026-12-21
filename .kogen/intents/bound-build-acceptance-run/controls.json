@@ -1,0 +1,90 @@
+{
+  "correct": {
+    "files": {
+      "verify/attempt.go": {
+        "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -34,6 +34,10 @@ func ContractShapeAcceptanceDeadline(d time.Duration) (time.Duration, func()) {\n \treturn old, func() { shapeAcceptanceDeadline = old }\n }\n \n+// buildAcceptanceDeadline is the bound of a Build verification pass's acceptance command,\n+// contracted only by focused tests, never by configuration.\n+var buildAcceptanceDeadline = 20 * time.Minute\n+\n // AttemptStep is one executed step of an approval attempt. Steps that were not reached are\n // never recorded as steps: they are only named in NotRun.\n type AttemptStep struct {\n"
+      },
+      "verify/env.go": {
+        "patch": "--- a/verify/env.go\n+++ b/verify/env.go\n@@ -222,8 +222,13 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l\n \tif a := attemptFrom(ctx); a != nil {\n \t\tres, err = a.run(ctx, s, command, script, dir, env)\n \t} else {\n+\t\topts := sys.Options{Env: env, KillGroupOnExit: true}\n+\t\tif markerVar == acceptanceMarker {\n+\t\t\topts.Timeout = buildAcceptanceDeadline\n+\t\t\topts.Context = ctx\n+\t\t}\n \t\tres, err = RunWatched(s, name, command, l, func() (sys.Result, error) {\n-\t\t\treturn s.RunContext(ctx, script, dir, sys.Options{Env: env, KillGroupOnExit: true})\n+\t\t\treturn s.RunContext(ctx, script, dir, opts)\n \t\t})\n \t\tres.Output = attemptFrom(ctx).Redact(res.Output)\n \t}\n"
+      },
+      "verify/steptimes.go": {
+        "patch": "--- a/verify/steptimes.go\n+++ b/verify/steptimes.go\n@@ -38,15 +38,15 @@ type pendingEntry struct {\n // times in the order their first message appears, and holds at most five entries.\n func readStepTimes(report, endedAt string) []timedEntry {\n-\ttimes, _ := readStoppedReport(report, endedAt)\n+\ttimes, _, _ := readStoppedReport(report, endedAt)\n \treturn times\n }\n \n // Progress output may contain only dots until the runner finishes. A complete\n // failure event before a truncated final line is useful even without timing.\n-func readStoppedReport(report, endedAt string) ([]timedEntry, string) {\n+func readStoppedReport(report, endedAt string) ([]timedEntry, string, string) {\n \ttext, err := os.ReadFile(report)\n \tif err != nil {\n-\t\treturn nil, \"\"\n+\t\treturn nil, \"\", \"\"\n \t}\n \tend, endErr := time.Parse(time.RFC3339Nano, endedAt)\n \tvar msgs []jmap\n@@ -84,6 +84,7 @@ func readStoppedReport(report, endedAt string) ([]timedEntry, string) {\n \tcaseOf := map[string]string{}     // testCaseStarted id -> test case id\n \ttestCases, pickles, hooks := map[string]jmap{}, map[string]jmap{}, map[string]jmap{}\n \tlines := map[string]astNode{}\n+\tvar lastCaseID string\n \tfor _, m := range msgs {\n \t\tif d := m[\"gherkinDocument\"]; d != nil {\n \t\t\tfunc() {\n@@ -104,7 +105,11 @@ func readStoppedReport(report, endedAt string) ([]timedEntry, string) {\n \t\t\thooks[str0(h[\"id\"])] = h\n \t\t}\n \t\tif c, ok := m[\"testCaseStarted\"].(jmap); ok {\n-\t\t\tcaseOf[str0(c[\"id\"])] = str0(c[\"testCaseId\"])\n+\t\t\tcaseID := str0(c[\"testCaseId\"])\n+\t\t\tcaseOf[str0(c[\"id\"])] = caseID\n+\t\t\tif caseID != \"\" {\n+\t\t\t\tlastCaseID = caseID\n+\t\t\t}\n \t\t}\n \t\tif s, ok := m[\"testStepStarted\"].(jmap); ok {\n \t\t\te := entry(\"step:\" + str0(s[\"testCaseStartedId\"]) + \"/\" + str0(s[\"testStepId\"]))\n@@ -205,7 +210,15 @@ func readStoppedReport(report, endedAt string) ([]timedEntry, string) {\n \tif len(out) > maxStepTimeLines {\n \t\tout = out[:maxStepTimeLines]\n \t}\n-\treturn out, failure\n+\tvar scenario string\n+\tif lastCaseID != \"\" {\n+\t\tif tc := testCases[lastCaseID]; tc != nil {\n+\t\t\tif p := pickles[str0(tc[\"pickleId\"])]; p != nil {\n+\t\t\t\tscenario = str0(p[\"name\"])\n+\t\t\t}\n+\t\t}\n+\t}\n+\treturn out, failure, scenario\n }\n \n func timestampOf(v any) *time.Time {\n"
+      },
+      "verify/run.go": {
+        "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -580,11 +580,45 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f\n \tif err != nil {\n \t\tvar timeout *stepTimeout\n \t\tif errors.As(err, &timeout) {\n-\t\t\ttimes, failure := readStoppedReport(report, timeout.step.EndedAt)\n+\t\t\ttimes, failure, _ := readStoppedReport(report, timeout.step.EndedAt)\n \t\t\ttimeout.stepTimes = times\n \t\t\ttimeout.firstFailure = Diagnostic(attemptFrom(ctx).Redact(failure))\n \t\t}\n \t\treturn Acceptance{}, err\n \t}\n+\tif r.TimedOut {\n+\t\treturn timedOutAcceptance(report, r.Status, r.Output, timing.wallMS, attemptFrom(ctx)), nil\n+\t}\n \treturn accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx)), nil\n }\n+\n+func timedOutAcceptance(report string, status int, output string, wallMS int64, attempt *Attempt) Acceptance {\n+\ttimes, failure, scenario := readStoppedReport(report, time.Now().UTC().Format(time.RFC3339Nano))\n+\tlines := []string{\n+\t\tfmt.Sprintf(\"acceptance timed out after %s and was stopped with its process group\", fmtSeconds(wallMS)),\n+\t}\n+\tif scenario != \"\" {\n+\t\tlines = append(lines, \"Last started scenario: \"+attempt.Redact(scenario))\n+\t}\n+\tif failure != \"\" {\n+\t\tlines = append(lines, \"First failure recorded before the timeout:\")\n+\t\tlines = append(lines, strings.Split(Diagnostic(attempt.Redact(failure)), \"\\n\")...)\n+\t}\n+\tif len(times) > 0 {\n+\t\tlines = append(lines, stepTimeLines(times)...)\n+\t}\n+\tif out := strings.TrimSpace(output); out != \"\" {\n+\t\tlines = append(lines, \"Its output before it was stopped (stdout and stderr, secrets masked):\")\n+\t\tlines = append(lines, strings.Split(Diagnostic(out), \"\\n\")...)\n+\t} else {\n+\t\tlines = append(lines, \"It wrote no output before it was stopped.\")\n+\t}\n+\treturn Acceptance{\n+\t\tStatus:          status,\n+\t\tOutput:          output,\n+\t\tScenarios:       []ScenarioResult{},\n+\t\tProblems:        []string{strings.Join(lines, \"\\n\")},\n+\t\tBindingProblems: []string{},\n+\t}\n+}\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "wrong default deadline",
+      "scenario": "Default build acceptance deadline is 20 minutes",
+      "step": "Then bound-build-acceptance-run: the build acceptance deadline is 20 minutes",
+      "files": {
+        "verify/attempt.go": {
+          "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -36,7 +36,7 @@ func ContractShapeAcceptanceDeadline(d time.Duration) (time.Duration, func()) {\n \n // buildAcceptanceDeadline is the bound of a Build verification pass's acceptance command,\n // contracted only by focused tests, never by configuration.\n-var buildAcceptanceDeadline = 20 * time.Minute\n+var buildAcceptanceDeadline = 10 * time.Minute\n \n // AttemptStep is one executed step of an approval attempt. Steps that were not reached are\n // never recorded as steps: they are only named in NotRun.\n"
+        }
+      }
+    },
+    {
+      "name": "missing scenario name in timeout feedback",
+      "scenario": "Timed-out build acceptance fails the pass with scenario and failure feedback and stops child processes",
+      "step": "And bound-build-acceptance-run: the pass feedback contains \"acceptance timed out\", \"Cards section\", and \"card count mismatch\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -597,9 +597,6 @@ func timedOutAcceptance(report string, status int, output string, wallMS int64,\n \tlines := []string{\n \t\tfmt.Sprintf(\"acceptance timed out after %s and was stopped with its process group\", fmtSeconds(wallMS)),\n \t}\n-\tif scenario != \"\" {\n-\t\tlines = append(lines, \"Last started scenario: \"+attempt.Redact(scenario))\n-\t}\n \tif failure != \"\" {\n \t\tlines = append(lines, \"First failure recorded before the timeout:\")\n \t\tlines = append(lines, strings.Split(Diagnostic(attempt.Redact(failure)), \"\\n\")...)\n"
+        }
+      }
+    },
+    {
+      "name": "missing first failure in timeout feedback",
+      "scenario": "Timed-out build acceptance fails the pass with scenario and failure feedback and stops child processes",
+      "step": "And bound-build-acceptance-run: the pass feedback contains \"acceptance timed out\", \"Cards section\", and \"card count mismatch\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -600,10 +600,6 @@ func timedOutAcceptance(report string, status int, output string, wallMS int64,\n \tif scenario != \"\" {\n \t\tlines = append(lines, \"Last started scenario: \"+attempt.Redact(scenario))\n \t}\n-\tif failure != \"\" {\n-\t\tlines = append(lines, \"First failure recorded before the timeout:\")\n-\t\tlines = append(lines, strings.Split(Diagnostic(attempt.Redact(failure)), \"\\n\")...)\n-\t}\n \tif len(times) > 0 {\n \t\tlines = append(lines, stepTimeLines(times)...)\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "runner error instead of failed pass on timeout",
+      "scenario": "Timed-out build acceptance fails the pass with scenario and failure feedback and stops child processes",
+      "step": "Then bound-build-acceptance-run: Verify finishes in under 10 seconds without a runner error and Failing is \"acceptance\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -587,7 +587,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f\n \t\treturn Acceptance{}, err\n \t}\n \tif r.TimedOut {\n-\t\treturn timedOutAcceptance(report, r.Status, r.Output, timing.wallMS, attemptFrom(ctx)), nil\n+\t\treturn Acceptance{}, errors.New(\"acceptance timed out\")\n \t}\n \treturn accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx)), nil\n }\n"
+        }
+      }
+    },
+    {
+      "name": "missing wrote no output on silent timeout",
+      "scenario": "Silent timed-out build acceptance reports no output",
+      "step": "And bound-build-acceptance-run: the pass feedback contains \"acceptance timed out\" and \"wrote no output\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -610,8 +610,6 @@ func timedOutAcceptance(report string, status int, output string, wallMS int64,\n \tif out := strings.TrimSpace(output); out != \"\" {\n \t\tlines = append(lines, \"Its output before it was stopped (stdout and stderr, secrets masked):\")\n \t\tlines = append(lines, strings.Split(Diagnostic(out), \"\\n\")...)\n-\t} else {\n-\t\tlines = append(lines, \"It wrote no output before it was stopped.\")\n \t}\n \treturn Acceptance{\n \t\tStatus:          status,\n"
+        }
+      }
+    },
+    {
+      "name": "unbounded build acceptance run",
+      "scenario": "Timed-out build acceptance fails the pass with scenario and failure feedback and stops child processes",
+      "step": "Then bound-build-acceptance-run: Verify finishes in under 10 seconds without a runner error and Failing is \"acceptance\"",
+      "files": {
+        "verify/env.go": {
+          "patch": "--- a/verify/env.go\n+++ b/verify/env.go\n@@ -223,10 +223,6 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l\n \t\tres, err = a.run(ctx, s, command, script, dir, env)\n \t} else {\n \t\topts := sys.Options{Env: env, KillGroupOnExit: true}\n-\t\tif markerVar == acceptanceMarker {\n-\t\t\topts.Timeout = buildAcceptanceDeadline\n-\t\t\topts.Context = ctx\n-\t\t}\n \t\tres, err = RunWatched(s, name, command, l, func() (sys.Result, error) {\n \t\t\treturn s.RunContext(ctx, script, dir, opts)\n \t\t})\n"
+        }
+      }
+    },
+    {
+      "name": "timely acceptance treated as timed out",
+      "scenario": "Timely build acceptance is accounted as before",
+      "step": "Then bound-build-acceptance-run: Verify succeeds with a green pass",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -586,7 +586,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f\n \t\t}\n \t\treturn Acceptance{}, err\n \t}\n-\tif r.TimedOut {\n+\tif r.TimedOut || true {\n \t\treturn timedOutAcceptance(report, r.Status, r.Output, timing.wallMS, attemptFrom(ctx)), nil\n \t}\n \treturn accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx)), nil\n"
+        }
+      }
+    }
+  ]
+}

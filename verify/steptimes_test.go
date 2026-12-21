@@ -2,13 +2,17 @@ package verify
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
 )
 
@@ -178,5 +182,106 @@ func TestShapeTimeoutKeepsFirstRecordedFailure(t *testing.T) {
 	text := strings.Join(e.Lines, "\n")
 	if !strings.Contains(text, "waiting for networkidle password=[REDACTED]") || strings.Contains(text, "private-example") || strings.Contains(text, "later error") {
 		t.Fatalf("wrong timeout evidence %q", text)
+	}
+}
+
+func TestBuildAcceptanceDeadlineDefault(t *testing.T) {
+	if buildAcceptanceDeadline != 20*time.Minute {
+		t.Fatalf("got buildAcceptanceDeadline = %v, want %v", buildAcceptanceDeadline, 20*time.Minute)
+	}
+}
+
+func TestBuildAcceptanceTimeout(t *testing.T) {
+	cases := []struct {
+		name         string
+		setupRun     func(t *testing.T, p *proj, pidFile string) string
+		wantContains []string
+		checkChild   bool
+	}{
+		{
+			name: "partial report with failed scenario and child process",
+			setupRun: func(t *testing.T, p *proj, pidFile string) string {
+				t.Helper()
+				featureText := "Feature: Cards\n  Scenario: Cards section\n    Then the cards load\n"
+				expected, err := project.ParseGherkin(featureText)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reportPath := writeReport(t, p.Aux, "cards.ndjson", simpleMessages(
+					project.FeaturePath(fixtureSlug),
+					expected,
+					reportOpts{results: []obj{{"status": "FAILED", "message": "card count mismatch"}}},
+				))
+				return fmt.Sprintf(
+					`cp %s "$KOGEN_ACCEPTANCE_REPORT"; sleep 600 & echo $! > %s; sleep 600`,
+					shellQuote(reportPath),
+					shellQuote(pidFile),
+				)
+			},
+			wantContains: []string{"acceptance timed out", "Cards section", "card count mismatch"},
+			checkChild:   true,
+		},
+		{
+			name: "silent command without report",
+			setupRun: func(t *testing.T, _ *proj, _ string) string {
+				t.Helper()
+				return "sleep 600"
+			},
+			wantContains: []string{"acceptance timed out", "wrote no output"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newProj(t)
+			pidFile := filepath.Join(p.Aux, "child.pid")
+			p.Config.Acceptance.Run = tc.setupRun(t, p, pidFile)
+
+			old := buildAcceptanceDeadline
+			buildAcceptanceDeadline = 300 * time.Millisecond
+			defer func() { buildAcceptanceDeadline = old }()
+
+			s, _ := p.session()
+			in := p.input(1)
+			in.RunDir = filepath.Join(p.Aux, "run")
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			began := time.Now()
+			pass, err := Verify(ctx, s, in)
+			elapsed := time.Since(began)
+
+			if err != nil {
+				t.Fatalf("got err = %v, want nil", err)
+			}
+			if elapsed >= 10*time.Second {
+				t.Fatalf("got elapsed = %v, want < 10s", elapsed)
+			}
+			if pass.Green {
+				t.Fatalf("got pass.Green = true, want false")
+			}
+			if !slices.Equal(pass.Failing, []string{"acceptance"}) {
+				t.Fatalf("got pass.Failing = %v, want [acceptance]", pass.Failing)
+			}
+			fb := pass.Feedback(p.Config.Acceptance.Run, "")
+			for _, want := range tc.wantContains {
+				if !strings.Contains(fb, want) {
+					t.Errorf("feedback missing %q:\n%s", want, fb)
+				}
+			}
+			if tc.checkChild {
+				raw, rerr := os.ReadFile(pidFile)
+				if rerr != nil {
+					t.Fatalf("read child pid: %v", rerr)
+				}
+				pid, perr := strconv.Atoi(strings.TrimSpace(string(raw)))
+				if perr != nil || pid <= 0 {
+					t.Fatalf("got child pid = %q (%v), want positive integer", strings.TrimSpace(string(raw)), perr)
+				}
+				if syscall.Kill(pid, 0) != syscall.ESRCH {
+					t.Fatalf("child process %d is still alive after Verify returned", pid)
+				}
+			}
+		})
 	}
 }
