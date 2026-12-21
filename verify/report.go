@@ -202,6 +202,10 @@ type reportCase struct {
 	runnerObserver string
 	phase          string
 	setupFailure   string
+	// seq is the position of the case's testCaseStarted message in the report; ms is its
+	// start-to-finish time, nil when either instant is absent.
+	seq int
+	ms  *int64
 }
 
 type jmap = map[string]any
@@ -342,6 +346,8 @@ func accountCases(root string, msgs []jmap) ([]reportCase, string) {
 	started := map[string]string{}
 	defs := map[string]stepDefinition{}
 	retried, finished := map[string]bool{}, map[string]bool{}
+	startMsg, finishMsg := map[string]jmap{}, map[string]jmap{}
+	seqOf := map[string]int{}
 	for _, m := range msgs {
 		if d := m["gherkinDocument"]; d != nil {
 			for k, v := range astLines(get(d, "feature", "children")) {
@@ -371,13 +377,19 @@ func accountCases(root string, msgs []jmap) ([]reportCase, string) {
 			}
 		}
 		if s, ok := m["testCaseStarted"].(jmap); ok {
-			started[str(s["id"])] = str(s["testCaseId"])
+			sid := str(s["id"])
+			started[sid] = str(s["testCaseId"])
+			startMsg[sid] = s
+			if _, seen := seqOf[sid]; !seen {
+				seqOf[sid] = len(seqOf)
+			}
 		}
 		if f, ok := m["testCaseFinished"].(jmap); ok {
 			if truthy(f["willBeRetried"]) {
 				retried[str(f["testCaseStartedId"])] = true
 			} else {
 				finished[str(f["testCaseStartedId"])] = true
+				finishMsg[str(f["testCaseStartedId"])] = f
 			}
 		}
 	}
@@ -431,6 +443,14 @@ func accountCases(root string, msgs []jmap) ([]reportCase, string) {
 		}
 		c := reportCase{name: str(get(pickle, "name")), status: status, detail: detail, coverage: coverage}
 		c.uri = relativeTo(expandPath(str(get(pickle, "uri")), root), root)
+		c.seq = seqOf[sid]
+		if fm, ok := finishMsg[sid]; ok {
+			t0, t1 := timestampOf(startMsg[sid]["timestamp"]), timestampOf(fm["timestamp"])
+			if t0 != nil && t1 != nil {
+				ms := max(t1.Sub(*t0).Milliseconds(), 0)
+				c.ms = &ms
+			}
+		}
 		nodeIDs := list(get(pickle, "astNodeIds"))
 		if len(nodeIDs) == 0 {
 			fail()

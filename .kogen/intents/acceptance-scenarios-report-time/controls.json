@@ -1,0 +1,80 @@
+{
+  "correct": {
+    "files": {
+      "verify/report.go": {
+        "patch": "--- a/verify/report.go\n+++ b/verify/report.go\n@@ -6,9 +6,9 @@ import (\n \t\"os\"\n \t\"path/filepath\"\n \t\"regexp\"\n \t\"slices\"\n-\t\"sort\"\n \t\"strings\"\n+\t\"time\"\n \n \t\"github.com/KogenAI/kogen-coordinator/project\"\n )\n@@ -177,6 +177,20 @@ func accountRun(root, feature string, expected []project.Scenario, report string\n \treturn base\n }\n \n+func scenarioTimings(root, report string) []map[string]any {\n+\tout := []map[string]any{}\n+\tcases, problem, _ := readReport(root, report)\n+\tif problem != \"\" {\n+\t\treturn out\n+\t}\n+\tfor _, c := range cases {\n+\t\tvar ms any\n+\t\tif c.ms != nil {\n+\t\t\tms = *c.ms\n+\t\t}\n+\t\tout = append(out, map[string]any{\"name\": c.name, \"status\": c.status, \"ms\": ms})\n+\t}\n+\treturn out\n+}\n+\n func detailSuffix(d *string) string {\n \tif d == nil {\n \t\treturn \"\"\n@@ -200,7 +214,8 @@ type reportCase struct {\n \tunwritten   []string\n \t// runnerObserver is the failed step's runner-observer result, \"\" when it has none.\n \trunnerObserver string\n \tphase          string\n \tsetupFailure   string\n+\tms             *int64\n }\n \n type jmap = map[string]any\n@@ -340,6 +355,9 @@ func accountCases(root string, msgs []jmap) ([]reportCase, string) {\n \tlines := map[string]astNode{}\n \tpickles, tcases, hooks := map[string]any{}, map[string]any{}, map[string]any{}\n \tstarted := map[string]string{}\n+\tvar startedOrder []string\n+\tstartTimes := map[string]*time.Time{}\n+\tfinishTimes := map[string]*time.Time{}\n \tdefs := map[string]stepDefinition{}\n \tretried, finished := map[string]bool{}, map[string]bool{}\n \tfor _, m := range msgs {\n@@ -371,29 +389,31 @@ func accountCases(root string, msgs []jmap) ([]reportCase, string) {\n \t\t\t}\n \t\t}\n \t\tif s, ok := m[\"testCaseStarted\"].(jmap); ok {\n-\t\t\tstarted[str(s[\"id\"])] = str(s[\"testCaseId\"])\n+\t\t\tsid := str(s[\"id\"])\n+\t\t\tif _, seen := started[sid]; !seen {\n+\t\t\t\tstartedOrder = append(startedOrder, sid)\n+\t\t\t}\n+\t\t\tstarted[sid] = str(s[\"testCaseId\"])\n+\t\t\tstartTimes[sid] = timestampOf(s[\"timestamp\"])\n \t\t}\n \t\tif f, ok := m[\"testCaseFinished\"].(jmap); ok {\n+\t\t\tsid := str(f[\"testCaseStartedId\"])\n \t\t\tif truthy(f[\"willBeRetried\"]) {\n-\t\t\t\tretried[str(f[\"testCaseStartedId\"])] = true\n+\t\t\t\tretried[sid] = true\n \t\t\t} else {\n-\t\t\t\tfinished[str(f[\"testCaseStartedId\"])] = true\n+\t\t\t\tfinished[sid] = true\n+\t\t\t\tfinishTimes[sid] = timestampOf(f[\"timestamp\"])\n \t\t\t}\n \t\t}\n \t}\n \tvar steps []stepResult\n \tfor _, m := range msgs {\n \t\tif f, ok := m[\"testStepFinished\"].(jmap); ok && !retried[str(f[\"testCaseStartedId\"])] {\n \t\t\tsteps = append(steps, stepResult{str(f[\"testCaseStartedId\"]), str(f[\"testStepId\"]), f[\"testStepResult\"]})\n \t\t}\n \t}\n-\tids := make([]string, 0, len(started))\n-\tfor sid := range started {\n-\t\tids = append(ids, sid)\n-\t}\n-\tsort.Strings(ids)\n \n \tvar out []reportCase\n-\tfor _, sid := range ids {\n+\tfor _, sid := range startedOrder {\n \t\tif retried[sid] {\n \t\t\tcontinue\n \t\t}\n@@ -429,7 +449,14 @@ func accountCases(root string, msgs []jmap) ([]reportCase, string) {\n \t\t\td := \"the report does not finish this scenario\"\n \t\t\tstatus, detail = \"report_invalid\", &d\n \t\t}\n-\t\tc := reportCase{name: str(get(pickle, \"name\")), status: status, detail: detail, coverage: coverage}\n+\t\tvar ms *int64\n+\t\tif startTimes[sid] != nil && finishTimes[sid] != nil {\n+\t\t\td := finishTimes[sid].Sub(*startTimes[sid]).Milliseconds()\n+\t\t\tif d < 0 {\n+\t\t\t\td = 0\n+\t\t\t}\n+\t\t\tms = &d\n+\t\t}\n+\t\tc := reportCase{name: str(get(pickle, \"name\")), status: status, detail: detail, coverage: coverage, ms: ms}\n \t\tc.uri = relativeTo(expandPath(str(get(pickle, \"uri\")), root), root)\n \t\tnodeIDs := list(get(pickle, \"astNodeIds\"))\n \t\tif len(nodeIDs) == 0 {\n"
+      },
+      "verify/attempt.go": {
+        "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -150,6 +150,7 @@ func (a *Attempt) add(st *AttemptStep, began, ended time.Time) {\n // stepTimeout is the error of a step that exceeded its bound. Refuse turns it into the refusal.\n type stepTimeout struct {\n \tstep *AttemptStep\n+\tlimit time.Duration\n \t// unknown: the group's disappearance could not be observed after the stop.\n \tunknown bool\n \t// stepTimes are the slowest Cucumber steps of a timed-out acceptance step's report.\n@@ -180,7 +181,7 @@ func (a *Attempt) run(ctx context.Context, s *sys.Session, command, script, dir\n \t\tst.OutputUnavailable = true\n \t\tst.Output = Cap(a.Redact(res.Output))\n \t\ta.add(st, began, ended)\n-\t\treturn sys.Result{}, false, &stepTimeout{step: st, unknown: true}\n+\t\treturn sys.Result{}, false, &stepTimeout{step: st, limit: a.timeout, unknown: true}\n \t}\n \tif err != nil {\n \t\treturn sys.Result{}, false, err\n@@ -206,7 +207,7 @@ func (a *Attempt) run(ctx context.Context, s *sys.Session, command, script, dir\n \t}\n \ta.add(st, began, ended)\n \tif res.TimedOut {\n-\t\treturn res, false, &stepTimeout{step: st}\n+\t\treturn res, false, &stepTimeout{step: st, limit: a.timeout}\n \t}\n \treturn res, reportStopped, nil\n }\n"
+      },
+      "verify/run.go": {
+        "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -132,6 +132,7 @@ const (\n type passTrace struct {\n \torigin    string\n \titem      string\n+\titemStart time.Time\n \tcompleted []string\n \tstart     time.Time\n }\n@@ -168,8 +169,30 @@ func Verify(ctx context.Context, s *sys.Session, in Input) (Pass, error) {\n \t\tif !tr.start.IsZero() {\n \t\t\twall = time.Since(tr.start).Milliseconds()\n \t\t}\n-\t\tlogEvent(in.Log, map[string]any{\"event\": \"pass_aborted\", \"pass\": in.N, \"cause\": tr.cause(err), \"item\": tr.item,\n-\t\t\t\"completed\": nonNil(tr.completed), \"checks_wall_ms\": wall})\n+\t\tcause := tr.cause(err)\n+\t\tev := map[string]any{\"event\": \"pass_aborted\", \"pass\": in.N, \"cause\": cause, \"item\": tr.item,\n+\t\t\t\"completed\": nonNil(tr.completed), \"checks_wall_ms\": wall}\n+\t\tif cause == causeTimeout {\n+\t\t\tvar timeout *stepTimeout\n+\t\t\tif errors.As(err, &timeout) {\n+\t\t\t\tev[\"limit_ms\"] = timeout.limit.Milliseconds()\n+\t\t\t\tif timeout.step != nil {\n+\t\t\t\t\tev[\"item_wall_ms\"] = timeout.step.DurationMS\n+\t\t\t\t} else {\n+\t\t\t\t\tev[\"item_wall_ms\"] = int64(0)\n+\t\t\t\t}\n+\t\t\t} else {\n+\t\t\t\tvar limitMS, itemWallMS int64\n+\t\t\t\tif !tr.itemStart.IsZero() {\n+\t\t\t\t\titemWallMS = max(0, time.Since(tr.itemStart).Milliseconds())\n+\t\t\t\t\tif deadline, ok := ctx.Deadline(); ok {\n+\t\t\t\t\t\tlimitMS = max(0, deadline.Sub(tr.itemStart).Milliseconds())\n+\t\t\t\t\t}\n+\t\t\t\t}\n+\t\t\t\tev[\"limit_ms\"] = limitMS\n+\t\t\t\tev[\"item_wall_ms\"] = itemWallMS\n+\t\t\t}\n+\t\t}\n+\t\tlogEvent(in.Log, ev)\n \t}\n \treturn p, err\n }\n@@ -316,6 +339,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\t\ttr.start = time.Now()\n \t\t\t}\n \t\t\ttr.item = it.name\n+\t\t\ttr.itemStart = time.Now()\n \t\t\tif !effective && !checkDependency && in.Stage == nil && it.kind == \"check\" && attemptFrom(ctx) == nil {\n \t\t\t\tend := cohortEnd(items, index, s)\n \t\t\t\tif end-index > 1 {\n@@ -346,6 +370,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\t\t\t}\n \t\t\t\t\tindex = end - 1\n \t\t\t\t\ttr.item = \"\"\n+\t\t\t\t\ttr.itemStart = time.Time{}\n \t\t\t\t\tcontinue\n \t\t\t\t}\n \t\t\t}\n@@ -422,6 +447,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\t}\n \t\t\tchecksEnd = time.Now()\n \t\t\ttr.item = \"\"\n+\t\t\ttr.itemStart = time.Time{}\n \t\t}\n \t\tif in.AcceptanceSuite != nil {\n \t\t\tuncovered := []string{}\n@@ -584,7 +610,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f\n \t\t\"KOGEN_ACCEPTANCE_REPORT\":   report,\n \t}, acceptanceMarker)\n \tif timing.started {\n-\t\tlogEvent(log, map[string]any{\"event\": \"command_result\", \"name\": \"acceptance\", \"status\": r.Status, \"output\": Cap(r.Output), \"wall_ms\": timing.wallMS})\n+\t\tlogEvent(log, map[string]any{\"event\": \"command_result\", \"name\": \"acceptance\", \"status\": r.Status, \"output\": Cap(r.Output), \"wall_ms\": timing.wallMS, \"scenarios_ms\": scenarioTimings(root, report)})\n \t}\n \tif err != nil {\n \t\tvar timeout *stepTimeout\n"
+      },
+      "verify/verify_test.go": {
+        "patch": "--- a/verify/verify_test.go\n+++ b/verify/verify_test.go\n@@ -414,7 +414,11 @@ func requireAborted(t *testing.T, log *memLog, cause string) map[string]any {\n \t\tkeys = append(keys, k)\n \t}\n \tslices.Sort(keys)\n-\teqSlice(t, \"keys\", keys, []string{\"cause\", \"checks_wall_ms\", \"completed\", \"event\", \"item\", \"pass\"})\n+\twantKeys := []string{\"cause\", \"checks_wall_ms\", \"completed\", \"event\", \"item\", \"pass\"}\n+\tif cause == \"timeout\" {\n+\t\twantKeys = []string{\"cause\", \"checks_wall_ms\", \"completed\", \"event\", \"item\", \"item_wall_ms\", \"limit_ms\", \"pass\"}\n+\t}\n+\teqSlice(t, \"keys\", keys, wantKeys)\n \teq(t, \"cause\", e[\"cause\"], any(cause))\n \teq(t, \"pass\", e[\"pass\"], any(1))\n \tif _, ok := e[\"checks_wall_ms\"].(int64); !ok {\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "omit scenarios_ms from acceptance command_result",
+      "scenario": "Report per-scenario timings in acceptance command_result",
+      "step": "Then acceptance-scenarios-report-time: the acceptance command_result has scenarios_ms:",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -610,7 +610,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f\n \t\t\"KOGEN_ACCEPTANCE_REPORT\":   report,\n \t}, acceptanceMarker)\n \tif timing.started {\n-\t\tlogEvent(log, map[string]any{\"event\": \"command_result\", \"name\": \"acceptance\", \"status\": r.Status, \"output\": Cap(r.Output), \"wall_ms\": timing.wallMS, \"scenarios_ms\": scenarioTimings(root, report)})\n+\t\tlogEvent(log, map[string]any{\"event\": \"command_result\", \"name\": \"acceptance\", \"status\": r.Status, \"output\": Cap(r.Output), \"wall_ms\": timing.wallMS})\n \t}\n \tif err != nil {\n \t\tvar timeout *stepTimeout\n"
+        }
+      }
+    },
+    {
+      "name": "reverse scenario order in scenarios_ms",
+      "scenario": "Report per-scenario timings in acceptance command_result",
+      "step": "Then acceptance-scenarios-report-time: the acceptance command_result has scenarios_ms:",
+      "files": {
+        "verify/report.go": {
+          "patch": "--- a/verify/report.go\n+++ b/verify/report.go\n@@ -190,6 +190,7 @@ func scenarioTimings(root, report string) []map[string]any {\n \t\t}\n \t\tout = append(out, map[string]any{\"name\": c.name, \"status\": c.status, \"ms\": ms})\n \t}\n+\tslices.Reverse(out)\n \treturn out\n }\n \n"
+        }
+      }
+    },
+    {
+      "name": "skip failed scenarios in scenarios_ms",
+      "scenario": "Report failed scenario and scenario outline examples in scenarios_ms",
+      "step": "Then acceptance-scenarios-report-time: the acceptance command_result has scenarios_ms:",
+      "files": {
+        "verify/report.go": {
+          "patch": "--- a/verify/report.go\n+++ b/verify/report.go\n@@ -184,6 +184,9 @@ func scenarioTimings(root, report string) []map[string]any {\n \t\treturn out\n \t}\n \tfor _, c := range cases {\n+\t\tif c.status != \"passed\" {\n+\t\t\tcontinue\n+\t\t}\n \t\tvar ms any\n \t\tif c.ms != nil {\n \t\t\tms = *c.ms\n"
+        }
+      }
+    },
+    {
+      "name": "write zero instead of null for missing finish instant",
+      "scenario": "Report null ms when a scenario has no finish or no instants",
+      "step": "Then acceptance-scenarios-report-time: the acceptance command_result has scenarios_ms:",
+      "files": {
+        "verify/report.go": {
+          "patch": "--- a/verify/report.go\n+++ b/verify/report.go\n@@ -184,7 +184,7 @@ func scenarioTimings(root, report string) []map[string]any {\n \t\treturn out\n \t}\n \tfor _, c := range cases {\n-\t\tvar ms any\n+\t\tvar ms any = int64(0)\n \t\tif c.ms != nil {\n \t\t\tms = *c.ms\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "omit limit_ms from timeout pass_aborted",
+      "scenario": "Report limit_ms and item_wall_ms on a timeout pass_aborted event",
+      "step": "Then acceptance-scenarios-report-time: the pass_aborted event has cause \"timeout\", limit_ms 1000 and item_wall_ms at least 1000",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -175,7 +175,6 @@ func Verify(ctx context.Context, s *sys.Session, in Input) (Pass, error) {\n \t\tif cause == causeTimeout {\n \t\t\tvar timeout *stepTimeout\n \t\t\tif errors.As(err, &timeout) {\n-\t\t\t\tev[\"limit_ms\"] = timeout.limit.Milliseconds()\n \t\t\t\tif timeout.step != nil {\n \t\t\t\t\tev[\"item_wall_ms\"] = timeout.step.DurationMS\n \t\t\t\t} else {\n"
+        }
+      }
+    },
+    {
+      "name": "add limit_ms and item_wall_ms to non-timeout pass event",
+      "scenario": "Omit limit_ms and item_wall_ms from a pass event without timeout",
+      "step": "And acceptance-scenarios-report-time: the pass event has neither limit_ms nor item_wall_ms",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -509,7 +509,8 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \tp.Green = !red && len(p.NotRun) == 0 && len(p.Failing) == 0 && len(p.Moved) == 0\n \ts.Progress(p.Summary())\n \tevent := map[string]any{\"event\": \"pass\", \"pass\": in.N, \"green\": p.Green, \"failing\": p.Failing,\n-\t\t\"not_run\": p.NotRun, \"files_changed_while_checks_ran\": p.Moved, \"checks_wall_ms\": int64(0)}\n+\t\t\"not_run\": p.NotRun, \"files_changed_while_checks_ran\": p.Moved, \"checks_wall_ms\": int64(0),\n+\t\t\"limit_ms\": int64(0), \"item_wall_ms\": int64(0)}\n \tif !tr.start.IsZero() {\n \t\tevent[\"checks_wall_ms\"] = checksEnd.Sub(tr.start).Milliseconds()\n \t}\n"
+        }
+      }
+    }
+  ]
+}

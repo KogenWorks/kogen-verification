@@ -134,6 +134,7 @@ type passTrace struct {
 	item      string
 	completed []string
 	start     time.Time
+	itemStart time.Time
 }
 
 // fail notes where err came from and returns it unchanged. A nil err is returned as nil.
@@ -168,8 +169,30 @@ func Verify(ctx context.Context, s *sys.Session, in Input) (Pass, error) {
 		if !tr.start.IsZero() {
 			wall = time.Since(tr.start).Milliseconds()
 		}
-		logEvent(in.Log, map[string]any{"event": "pass_aborted", "pass": in.N, "cause": tr.cause(err), "item": tr.item,
-			"completed": nonNil(tr.completed), "checks_wall_ms": wall})
+		event := map[string]any{"event": "pass_aborted", "pass": in.N, "cause": tr.cause(err), "item": tr.item,
+			"completed": nonNil(tr.completed), "checks_wall_ms": wall}
+		if event["cause"] == causeTimeout {
+			var limitMS, itemWallMS int64
+			var timeout *stepTimeout
+			if errors.As(err, &timeout) {
+				if a := attemptFrom(ctx); a != nil {
+					limitMS = a.timeout.Milliseconds()
+				}
+				if timeout.step != nil {
+					itemWallMS = timeout.step.DurationMS
+				} else if !tr.itemStart.IsZero() {
+					itemWallMS = max(0, time.Since(tr.itemStart).Milliseconds())
+				}
+			} else if !tr.itemStart.IsZero() {
+				itemWallMS = max(0, time.Since(tr.itemStart).Milliseconds())
+				if d, ok := ctx.Deadline(); ok {
+					limitMS = max(0, d.Sub(tr.itemStart).Milliseconds())
+				}
+			}
+			event["limit_ms"] = limitMS
+			event["item_wall_ms"] = itemWallMS
+		}
+		logEvent(in.Log, event)
 	}
 	return p, err
 }
@@ -315,7 +338,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			if tr.start.IsZero() {
 				tr.start = time.Now()
 			}
-			tr.item = it.name
+			tr.item, tr.itemStart = it.name, time.Now()
 			if !effective && !checkDependency && in.Stage == nil && it.kind == "check" && attemptFrom(ctx) == nil {
 				end := cohortEnd(items, index, s)
 				if end-index > 1 {
@@ -345,7 +368,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 						}
 					}
 					index = end - 1
-					tr.item = ""
+					tr.item, tr.itemStart = "", time.Time{}
 					continue
 				}
 			}
@@ -421,7 +444,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				tr.completed = append(tr.completed, it.name)
 			}
 			checksEnd = time.Now()
-			tr.item = ""
+			tr.item, tr.itemStart = "", time.Time{}
 		}
 		if in.AcceptanceSuite != nil {
 			uncovered := []string{}
@@ -584,7 +607,8 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		"KOGEN_ACCEPTANCE_REPORT":   report,
 	}, acceptanceMarker)
 	if timing.started {
-		logEvent(log, map[string]any{"event": "command_result", "name": "acceptance", "status": r.Status, "output": Cap(r.Output), "wall_ms": timing.wallMS})
+		logEvent(log, map[string]any{"event": "command_result", "name": "acceptance", "status": r.Status, "output": Cap(r.Output), "wall_ms": timing.wallMS,
+			"scenarios_ms": scenariosMS(root, report)})
 	}
 	if err != nil {
 		var timeout *stepTimeout
@@ -607,6 +631,21 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		attemptFrom(ctx).markLastFailed(r.Output)
 	}
 	return acc, nil
+}
+
+// scenariosMS lists the report's scenarios in report order with their status and run time.
+func scenariosMS(root, report string) []map[string]any {
+	out := []map[string]any{}
+	cases, _, _ := readReport(root, report)
+	slices.SortStableFunc(cases, func(a, b reportCase) int { return a.seq - b.seq })
+	for _, c := range cases {
+		var ms any
+		if c.ms != nil {
+			ms = *c.ms
+		}
+		out = append(out, map[string]any{"name": c.name, "status": c.status, "ms": ms})
+	}
+	return out
 }
 
 func timedOutAcceptance(report string, r sys.Result, wallMS int64, endedAt string, attempt *Attempt, lim acceptanceLimit) Acceptance {

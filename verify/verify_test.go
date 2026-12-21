@@ -414,7 +414,16 @@ func requireAborted(t *testing.T, log *memLog, cause string) map[string]any {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	eqSlice(t, "keys", keys, []string{"cause", "checks_wall_ms", "completed", "event", "item", "pass"})
+	want := []string{"cause", "checks_wall_ms", "completed", "event", "item", "pass"}
+	if cause == "timeout" {
+		want = []string{"cause", "checks_wall_ms", "completed", "event", "item", "item_wall_ms", "limit_ms", "pass"}
+		for _, k := range []string{"limit_ms", "item_wall_ms"} {
+			if _, ok := e[k].(int64); !ok {
+				t.Fatalf("%s = %T", k, e[k])
+			}
+		}
+	}
+	eqSlice(t, "keys", keys, want)
 	eq(t, "cause", e["cause"], any(cause))
 	eq(t, "pass", e["pass"], any(1))
 	if _, ok := e["checks_wall_ms"].(int64); !ok {
