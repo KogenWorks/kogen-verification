@@ -91,7 +91,7 @@ func environmentValues(s *sys.Session, tools Tools) map[string]string {
 	for k, v := range tools.env() {
 		values[k] = v
 	}
-	for _, k := range []string{"KOGEN_STEP_RUN", "KOGEN_ACCEPTANCE_RUN", "KOGEN_CHECK_REPORT", "KOGEN_ACCEPTANCE_REPORT"} {
+	for _, k := range []string{"KOGEN_STEP_RUN", "KOGEN_ACCEPTANCE_RUN", "KOGEN_CHECK_REPORT", "KOGEN_ACCEPTANCE_REPORT", "KOGEN_CAPTURE_DIR"} {
 		delete(values, k)
 	}
 	return values

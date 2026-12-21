@@ -145,6 +145,9 @@ func (p Pass) MarshalJSON() ([]byte, error) {
 	} else {
 		a := *p.Acceptance
 		a.Scenarios, a.Problems, a.BindingProblems = nonNil(a.Scenarios), nonNil(a.Problems), nonNil(a.BindingProblems)
+		if a.Captures != nil && len(a.Captures.Kept) == 0 && len(a.Captures.Ignored) == 0 {
+			a.Captures = nil
+		}
 		j.Acceptance = a
 	}
 	switch p.Model.State {

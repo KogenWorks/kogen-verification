@@ -76,13 +76,14 @@ func withResult(s project.Scenario, status string, detail *string) ScenarioResul
 // finished test case with nothing else present. BindingProblems keeps undefined and
 // ambiguous steps whatever the scenario's own status.
 type Acceptance struct {
-	Status          int              `json:"status"`
-	Output          string           `json:"output"`
-	Scenarios       []ScenarioResult `json:"scenarios"`
-	Problems        []string         `json:"problems"`
-	BindingProblems []string         `json:"binding_problems"`
-	Passed          int              `json:"passed"`
-	Failed          int              `json:"failed"`
+	Status          int                 `json:"status"`
+	Output          string              `json:"output"`
+	Scenarios       []ScenarioResult    `json:"scenarios"`
+	Problems        []string            `json:"problems"`
+	BindingProblems []string            `json:"binding_problems"`
+	Passed          int                 `json:"passed"`
+	Failed          int                 `json:"failed"`
+	Captures        *AcceptanceCaptures `json:"captures,omitempty"`
 }
 
 // Account is the VER-4 accounting of one acceptance run: the expected scenarios of feature

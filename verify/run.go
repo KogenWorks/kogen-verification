@@ -378,7 +378,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			switch it.kind {
 			case "acceptance":
 				acceptanceCtx := withAcceptanceLimit(ctx, resolveAcceptanceLimit(in.Config))
-				a, err := RunAcceptance(acceptanceCtx, s, scratch, in.Tools, in.Intent.Slug, in.acceptanceRun(), report, in.Evidence, in.Log)
+				a, err := runFeature(acceptanceCtx, s, scratch, in.Tools, project.FeaturePath(in.Intent.Slug), in.acceptanceRun(), report, in.Evidence, in.Log, false, before, in.Root)
 				if err != nil {
 					return nil, false, tr.fail(causeRunner, err)
 				}
@@ -393,7 +393,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				featureReport := fmt.Sprintf("%s-feature-%d.ndjson", report, featureIndex+1)
 				os.Remove(featureReport)
 				acceptanceCtx := withAcceptanceLimit(ctx, resolveAcceptanceLimit(in.Config))
-				a, err := runFeature(acceptanceCtx, s, scratch, in.Tools, it.name, in.acceptanceRun(), featureReport, in.Evidence, in.Log, true)
+				a, err := runFeature(acceptanceCtx, s, scratch, in.Tools, it.name, in.acceptanceRun(), featureReport, in.Evidence, in.Log, true, before, in.Root)
 				if err != nil {
 					return nil, false, tr.fail(causeRunner, err)
 				}
@@ -560,14 +560,15 @@ func endLine(name string, status int, wallMS int64) string {
 
 // RunAcceptance runs the acceptance command in root on the Intent's feature with
 // KOGEN_ACCEPTANCE_FEATURES (the feature path relative to root), KOGEN_ACCEPTANCE_REPORT
-// (report) and KOGEN_ACCEPTANCE_RUN (a fresh random value for this run), then accounts for its
-// Cucumber Messages report (VER-3, VER-4). Like every step it is swept by runStepAs: however
-// the command ends, every process it started that carries the run's value or holds its marker
-// descriptor, with their descendants, is stopped before the step_sweep event, which comes
-// before command_result. On Linux a per-run subreaper also stops descendants that carry neither
-// marker.
+// (report), KOGEN_CAPTURE_DIR (a fresh empty directory outside root) and
+// KOGEN_ACCEPTANCE_RUN (a fresh random value for this run), then accounts for its
+// Cucumber Messages report (VER-3, VER-4) and collects any screen captures. Like every step
+// it is swept by runStepAs: however the command ends, every process it started that carries
+// the run's value or holds its marker descriptor, with their descendants, is stopped before
+// the step_sweep event, which comes before command_result. On Linux a per-run subreaper also
+// stops descendants that carry neither marker.
 func RunAcceptance(ctx context.Context, s *sys.Session, root string, tools Tools, slug, command, report string, ev Evidence, log Logger) (Acceptance, error) {
-	return runFeature(ctx, s, root, tools, project.FeaturePath(slug), command, report, ev, log, false)
+	return runFeature(ctx, s, root, tools, project.FeaturePath(slug), command, report, ev, log, false, "", "")
 }
 
 func resolveAcceptanceLimit(cfg *project.Config) acceptanceLimit {
@@ -577,7 +578,7 @@ func resolveAcceptanceLimit(cfg *project.Config) acceptanceLimit {
 	return acceptanceLimit{timeout: cfg.Acceptance.Timeout, explicit: true}
 }
 
-func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, feature, command, report string, ev Evidence, log Logger, maintained bool) (Acceptance, error) {
+func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, feature, command, report string, ev Evidence, log Logger, maintained bool, tree, checkoutRoot string) (Acceptance, error) {
 	count(ev, "acceptance")
 	text, err := os.ReadFile(filepath.Join(root, feature))
 	if err != nil {
@@ -600,11 +601,21 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		}
 		return Acceptance{}, err
 	}
+	captureBase := captureBaseDir(report, root, checkoutRoot)
+	captureDir, err := os.MkdirTemp(captureBase, "kogen-capture-")
+	if err != nil {
+		if maintained {
+			return Acceptance{Status: 1, Scenarios: []ScenarioResult{}, Problems: []string{err.Error()}, BindingProblems: []string{}}, nil
+		}
+		return Acceptance{}, err
+	}
+	defer os.RemoveAll(captureDir)
 	logEvent(log, map[string]any{"event": "command", "name": "acceptance", "command": attemptFrom(ctx).Redact(command)})
 	timed, timing := timedContext(withStep(ctx, "acceptance", "acceptance"))
 	r, reportStopped, err := runStepAs(timed, s, tools, "acceptance", log, command, root, map[string]string{
 		"KOGEN_ACCEPTANCE_FEATURES": feature,
 		"KOGEN_ACCEPTANCE_REPORT":   report,
+		"KOGEN_CAPTURE_DIR":         captureDir,
 	}, acceptanceMarker)
 	if timing.started {
 		logEvent(log, map[string]any{"event": "command_result", "name": "acceptance", "status": r.Status, "output": Cap(r.Output), "wall_ms": timing.wallMS,
@@ -620,7 +631,13 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		return Acceptance{}, err
 	}
 	if r.TimedOut {
-		return timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx)), nil
+		acc := timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx))
+		captures, capErr := collectCaptures(captureDir, captureBase, tree)
+		if capErr != nil {
+			return Acceptance{}, capErr
+		}
+		acc.Captures = captures
+		return acc, nil
 	}
 	acc := accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx))
 	if reportStopped {
@@ -630,6 +647,18 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		}
 		attemptFrom(ctx).markLastFailed(r.Output)
 	}
+	captures, err := collectCaptures(captureDir, captureBase, tree)
+	if err != nil {
+		if maintained {
+			acc.Problems = append(acc.Problems, err.Error())
+			if acc.Status == 0 {
+				acc.Status = 1
+			}
+			return acc, nil
+		}
+		return Acceptance{}, err
+	}
+	acc.Captures = captures
 	return acc, nil
 }
 

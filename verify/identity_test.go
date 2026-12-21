@@ -577,7 +577,7 @@ func TestFullIdentityKeepsSessionEnvironment(t *testing.T) {
 		t.Error("full check identity ignored session environment")
 	}
 	// The earlier report/run exclusions stay out of the collected environment for both hashes.
-	for _, name := range []string{"KOGEN_STEP_RUN", "KOGEN_ACCEPTANCE_RUN", "KOGEN_CHECK_REPORT", "KOGEN_ACCEPTANCE_REPORT"} {
+	for _, name := range []string{"KOGEN_STEP_RUN", "KOGEN_ACCEPTANCE_RUN", "KOGEN_CHECK_REPORT", "KOGEN_ACCEPTANCE_REPORT", "KOGEN_CAPTURE_DIR"} {
 		t.Run(name, func(t *testing.T) {
 			one := snapshot(append(slices.Clone(sessionReuseBase), name+"=fixture"))
 			if got := sessionReuseDigest(t, sessionReuseEvent(one), "identity_sha256"); got != base {
