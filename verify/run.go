@@ -599,7 +599,11 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		return timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx)), nil
 	}
 	acc := accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx))
-	if reportStopped && len(acc.Problems) > 0 {
+	if reportStopped {
+		acc.Problems = append([]string{acceptanceLeftAlive}, acc.Problems...)
+		if acc.Status == 0 {
+			acc.Status = 1
+		}
 		attemptFrom(ctx).markLastFailed(r.Output)
 	}
 	return acc, nil

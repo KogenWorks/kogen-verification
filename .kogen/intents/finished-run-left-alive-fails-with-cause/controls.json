@@ -1,0 +1,67 @@
+{
+  "correct": {
+    "files": {
+      "verify/run.go": {
+        "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -554,6 +554,8 @@\n \treturn acceptanceLimit{timeout: cfg.Acceptance.Timeout, explicit: true}\n }\n \n+const reportLeftAliveProblem = \"acceptance command did not exit after its run finished: something it started is still open (a connection, a child process or a timer); close it in the step files or the driver\"\n+\n func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, feature, command, report string, ev Evidence, log Logger, maintained bool) (Acceptance, error) {\n \tcount(ev, \"acceptance\")\n \ttext, err := os.ReadFile(filepath.Join(root, feature))\n@@ -599,8 +601,8 @@\n \t\treturn timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx)), nil\n \t}\n \tacc := accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx))\n-\tif reportStopped && len(acc.Problems) > 0 {\n-\t\tattemptFrom(ctx).markLastFailed(r.Output)\n+\tif reportStopped {\n+\t\tacc.Problems = append([]string{reportLeftAliveProblem}, acc.Problems...)\n \t}\n \treturn acc, nil\n }\n"
+      },
+      "verify/attempt.go": {
+        "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -188,7 +188,7 @@\n \tres.Output = a.Redact(res.Output)\n \treportStopped := watch.end()\n \tif reportStopped {\n-\t\t// Ended after its report finished: the report decides, not the exit status.\n+\t\t// Ended after its report finished: the run stayed alive past grace and fails.\n \t\tres.Status, res.TimedOut = 0, false\n \t}\n \texit := res.Status\n@@ -196,7 +196,7 @@\n \tswitch {\n \tcase res.TimedOut:\n \t\tst.Status, st.TimedOut = \"timed_out\", true\n-\tcase res.Status != 0:\n+\tcase reportStopped, res.Status != 0:\n \t\tst.Status = \"failed\"\n \tdefault:\n \t\tst.Status = \"passed\"\n@@ -209,22 +209,6 @@\n \t\treturn res, false, &stepTimeout{step: st}\n \t}\n \treturn res, reportStopped, nil\n-}\n-\n-// markLastFailed changes the last recorded step to failed when an acceptance run stopped after\n-// its report finished turns out to contain failures.\n-func (a *Attempt) markLastFailed(output string) {\n-\tif a == nil {\n-\t\treturn\n-\t}\n-\ta.mu.Lock()\n-\tdefer a.mu.Unlock()\n-\tif len(a.steps) == 0 {\n-\t\treturn\n-\t}\n-\tst := a.steps[len(a.steps)-1]\n-\tst.Status = \"failed\"\n-\tst.Output = Cap(a.Redact(output))\n }\n \n // Observe runs fn as a step that has no command and no bound, such as a Git phase, recording\n"
+      },
+      "verify/reportwatch_test.go": {
+        "patch": "--- a/verify/reportwatch_test.go\n+++ b/verify/reportwatch_test.go\n@@ -134,7 +134,7 @@\n }\n \n func TestAcceptanceReportWatch(t *testing.T) {\n-\tt.Run(\"passing report stopped after grace yields status 0\", func(t *testing.T) {\n+\tt.Run(\"passing report stopped after grace fails with cause\", func(t *testing.T) {\n \t\tp := newProj(t)\n \t\tfeatureText := \"Feature: Pass\\n  Scenario: Single passing scenario\\n    Then it succeeds\\n\"\n \t\tp.write(project.FeaturePath(fixtureSlug), featureText)\n@@ -168,11 +168,11 @@\n \t\tif err != nil {\n \t\t\tt.Fatalf(\"got Verify err = %v, want nil\", err)\n \t\t}\n-\t\tif len(pass.Failing) != 0 {\n-\t\t\tt.Fatalf(\"got Failing = %v, want empty\", pass.Failing)\n-\t\t}\n-\t\tif pass.Acceptance == nil || pass.Acceptance.Status != 0 {\n-\t\t\tt.Fatalf(\"got acceptance = %v, want status 0\", pass.Acceptance)\n+\t\tif !slices.Equal(pass.Failing, []string{\"acceptance\"}) {\n+\t\t\tt.Fatalf(\"got Failing = %v, want [acceptance]\", pass.Failing)\n+\t\t}\n+\t\tif fb := pass.Feedback(p.Config.Acceptance.Run, \"\"); !strings.Contains(fb, reportLeftAliveProblem) {\n+\t\t\tt.Fatalf(\"unexpected feedback:\\n%s\", fb)\n \t\t}\n \t\tassertChildStopped(t, pidFile)\n \t\tcomplete := log.named(\"acceptance_report_complete\")\n@@ -225,7 +225,7 @@\n \t\tassertChildStopped(t, pidFile)\n \t})\n \n-\tt.Run(\"passing report stopped after grace under Attempt records passed\", func(t *testing.T) {\n+\tt.Run(\"passing report stopped after grace under Attempt records failed\", func(t *testing.T) {\n \t\tp := newProj(t)\n \t\tfeatureText := \"Feature: Pass\\n  Scenario: Single passing scenario\\n    Then it succeeds\\n\"\n \t\tp.write(project.FeaturePath(fixtureSlug), featureText)\n@@ -255,8 +255,8 @@\n \t\tif err != nil {\n \t\t\tt.Fatalf(\"got Verify err = %v, want nil\", err)\n \t\t}\n-\t\tif len(pass.Failing) != 0 {\n-\t\t\tt.Fatalf(\"got Failing = %v, want empty\", pass.Failing)\n+\t\tif !slices.Equal(pass.Failing, []string{\"acceptance\"}) {\n+\t\t\tt.Fatalf(\"got Failing = %v, want [acceptance]\", pass.Failing)\n \t\t}\n \t\tvar step *AttemptStep\n \t\tattempt.mu.Lock()\n@@ -266,8 +266,8 @@\n \t\t\t}\n \t\t}\n \t\tattempt.mu.Unlock()\n-\t\tif step == nil || step.Status != \"passed\" || step.TimedOut {\n-\t\t\tt.Fatalf(\"got attempt step = %+v, want status=\\\"passed\\\" timed_out=false\", step)\n+\t\tif step == nil || step.Status != \"failed\" || step.TimedOut {\n+\t\t\tt.Fatalf(\"got attempt step = %+v, want status=\\\"failed\\\" timed_out=false\", step)\n \t\t}\n \t})\n \n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "passing left-alive run stays green",
+      "scenario": "Passing acceptance command left alive after testRunFinished fails with cause",
+      "step": "Then finished-run-left-alive-fails-with-cause: Verify returns without a runner error and Failing is \"acceptance\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -601,7 +601,7 @@\n \t\treturn timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx)), nil\n \t}\n \tacc := accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx))\n-\tif reportStopped {\n+\tif reportStopped && len(acc.Problems) > 0 {\n \t\tacc.Problems = append([]string{reportLeftAliveProblem}, acc.Problems...)\n \t}\n \treturn acc, nil\n"
+        }
+      }
+    },
+    {
+      "name": "wrong left-alive cause line",
+      "scenario": "Passing acceptance command left alive after testRunFinished fails with cause",
+      "step": "And finished-run-left-alive-fails-with-cause: the pass feedback contains \"acceptance command did not exit after its run finished: something it started is still open (a connection, a child process or a timer); close it in the step files or the driver\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -554,7 +554,7 @@\n \treturn acceptanceLimit{timeout: cfg.Acceptance.Timeout, explicit: true}\n }\n \n-const reportLeftAliveProblem = \"acceptance command did not exit after its run finished: something it started is still open (a connection, a child process or a timer); close it in the step files or the driver\"\n+const reportLeftAliveProblem = \"acceptance command left alive\"\n \n func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, feature, command, report string, ev Evidence, log Logger, maintained bool) (Acceptance, error) {\n \tcount(ev, \"acceptance\")\n"
+        }
+      }
+    },
+    {
+      "name": "left-alive line placed after scenario failure",
+      "scenario": "Failing acceptance command left alive after testRunFinished reports the cause before the scenario failure",
+      "step": "And finished-run-left-alive-fails-with-cause: the pass feedback contains \"acceptance command did not exit after its run finished: something it started is still open (a connection, a child process or a timer); close it in the step files or the driver\" before \"Cards section\" and does not contain \"acceptance timed out\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -602,7 +602,7 @@\n \t}\n \tacc := accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx))\n \tif reportStopped {\n-\t\tacc.Problems = append([]string{reportLeftAliveProblem}, acc.Problems...)\n+\t\tacc.Problems = append(acc.Problems, reportLeftAliveProblem)\n \t}\n \treturn acc, nil\n }\n"
+        }
+      }
+    },
+    {
+      "name": "attempt records passed instead of failed when stopped after grace",
+      "scenario": "Approval attempt records a failed acceptance step when stopped after testRunFinished",
+      "step": "Then finished-run-left-alive-fails-with-cause: the attempt records the acceptance step as \"failed\" with timed_out false",
+      "files": {
+        "verify/attempt.go": {
+          "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -196,7 +196,7 @@\n \tswitch {\n \tcase res.TimedOut:\n \t\tst.Status, st.TimedOut = \"timed_out\", true\n-\tcase reportStopped, res.Status != 0:\n+\tcase res.Status != 0:\n \t\tst.Status = \"failed\"\n \tdefault:\n \t\tst.Status = \"passed\"\n"
+        }
+      }
+    },
+    {
+      "name": "command exiting within grace gets left-alive failure",
+      "check": "go-test",
+      "property": "a command that exits by itself within the grace is accounted exactly as today, with no fixed line",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -601,9 +601,7 @@\n \t\treturn timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx)), nil\n \t}\n \tacc := accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx))\n-\tif reportStopped {\n-\t\tacc.Problems = append([]string{reportLeftAliveProblem}, acc.Problems...)\n-\t}\n+\tacc.Problems = append([]string{reportLeftAliveProblem}, acc.Problems...)\n \treturn acc, nil\n }\n \n"
+        }
+      }
+    }
+  ]
+}

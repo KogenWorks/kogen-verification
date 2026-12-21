@@ -133,8 +133,10 @@ func assertChildStopped(t *testing.T, pidFile string) {
 	}
 }
 
+const leftAliveLine = "acceptance command did not exit after its run finished: something it started is still open (a connection, a child process or a timer); close it in the step files or the driver"
+
 func TestAcceptanceReportWatch(t *testing.T) {
-	t.Run("passing report stopped after grace yields status 0", func(t *testing.T) {
+	t.Run("passing report stopped after grace fails with the left-alive cause", func(t *testing.T) {
 		p := newProj(t)
 		featureText := "Feature: Pass\n  Scenario: Single passing scenario\n    Then it succeeds\n"
 		p.write(project.FeaturePath(fixtureSlug), featureText)
@@ -168,11 +170,11 @@ func TestAcceptanceReportWatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("got Verify err = %v, want nil", err)
 		}
-		if len(pass.Failing) != 0 {
-			t.Fatalf("got Failing = %v, want empty", pass.Failing)
+		if !slices.Equal(pass.Failing, []string{"acceptance"}) {
+			t.Fatalf("got Failing = %v, want [acceptance]", pass.Failing)
 		}
-		if pass.Acceptance == nil || pass.Acceptance.Status != 0 {
-			t.Fatalf("got acceptance = %v, want status 0", pass.Acceptance)
+		if fb := pass.Feedback(p.Config.Acceptance.Run, ""); !strings.Contains(fb, leftAliveLine) {
+			t.Fatalf("got feedback %q, want it to contain %q", fb, leftAliveLine)
 		}
 		assertChildStopped(t, pidFile)
 		complete := log.named("acceptance_report_complete")
@@ -219,13 +221,13 @@ func TestAcceptanceReportWatch(t *testing.T) {
 			t.Fatalf("got Failing = %v, want [acceptance]", pass.Failing)
 		}
 		fb := pass.Feedback(p.Config.Acceptance.Run, "")
-		if !strings.Contains(fb, "Cards section") || strings.Contains(fb, "acceptance timed out") {
+		if i, j := strings.Index(fb, leftAliveLine), strings.Index(fb, "Cards section"); i < 0 || j < i || strings.Contains(fb, "acceptance timed out") {
 			t.Fatalf("unexpected feedback:\n%s", fb)
 		}
 		assertChildStopped(t, pidFile)
 	})
 
-	t.Run("passing report stopped after grace under Attempt records passed", func(t *testing.T) {
+	t.Run("passing report stopped after grace under Attempt records failed", func(t *testing.T) {
 		p := newProj(t)
 		featureText := "Feature: Pass\n  Scenario: Single passing scenario\n    Then it succeeds\n"
 		p.write(project.FeaturePath(fixtureSlug), featureText)
@@ -255,8 +257,8 @@ func TestAcceptanceReportWatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("got Verify err = %v, want nil", err)
 		}
-		if len(pass.Failing) != 0 {
-			t.Fatalf("got Failing = %v, want empty", pass.Failing)
+		if !slices.Equal(pass.Failing, []string{"acceptance"}) {
+			t.Fatalf("got Failing = %v, want [acceptance]", pass.Failing)
 		}
 		var step *AttemptStep
 		attempt.mu.Lock()
@@ -266,8 +268,8 @@ func TestAcceptanceReportWatch(t *testing.T) {
 			}
 		}
 		attempt.mu.Unlock()
-		if step == nil || step.Status != "passed" || step.TimedOut {
-			t.Fatalf("got attempt step = %+v, want status=\"passed\" timed_out=false", step)
+		if step == nil || step.Status != "failed" || step.TimedOut {
+			t.Fatalf("got attempt step = %+v, want status=\"failed\" timed_out=false", step)
 		}
 	})
 
@@ -311,7 +313,7 @@ func TestAcceptanceReportWatch(t *testing.T) {
 			t.Fatalf("got Failing = %v, want [acceptance]", pass.Failing)
 		}
 		fb := pass.Feedback(p.Config.Acceptance.Run, "")
-		if !strings.Contains(fb, "Cards section") || strings.Contains(fb, "acceptance timed out") {
+		if i, j := strings.Index(fb, leftAliveLine), strings.Index(fb, "Cards section"); i < 0 || j < i || strings.Contains(fb, "acceptance timed out") {
 			t.Fatalf("unexpected feedback:\n%s", fb)
 		}
 		complete := log.named("acceptance_report_complete")

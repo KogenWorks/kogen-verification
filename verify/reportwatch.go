@@ -17,6 +17,10 @@ import (
 // configuration.
 var acceptanceExitGrace = 10 * time.Second
 
+// acceptanceLeftAlive is the first feedback line of an acceptance command ended after its
+// report finished.
+const acceptanceLeftAlive = "acceptance command did not exit after its run finished: something it started is still open (a connection, a child process or a timer); close it in the step files or the driver"
+
 // reportFinished reports whether the file holds a testRunFinished record and every non-empty
 // line of it is a complete JSON message object.
 func reportFinished(path string) bool {
