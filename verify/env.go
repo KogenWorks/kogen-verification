@@ -180,7 +180,8 @@ func run(ctx context.Context, s *sys.Session, tools Tools, command, dir string, 
 // reported. The step is swept after it returns, as runStepAs says, with KOGEN_STEP_RUN as its
 // marker variable.
 func runStep(ctx context.Context, s *sys.Session, tools Tools, name string, l Logger, command, dir string, extra map[string]string) (sys.Result, error) {
-	return runStepAs(ctx, s, tools, name, l, command, dir, extra, stepMarker)
+	res, _, err := runStepAs(ctx, s, tools, name, l, command, dir, extra, stepMarker)
+	return res, err
 }
 
 // runStepAs is runStep with the environment variable that marks the step: acceptanceMarker for
@@ -191,21 +192,21 @@ func runStep(ctx context.Context, s *sys.Session, tools Tools, name string, l Lo
 // user that carries the step's variable or holds the marker file open, with its descendants, is
 // stopped (stopMarkedProcesses), the marker file is removed, and one step_sweep event naming
 // the step is logged to l. The command's result and error are not changed by the sweep.
-func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l Logger, command, dir string, extra map[string]string, markerVar string) (sys.Result, error) {
+func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l Logger, command, dir string, extra map[string]string, markerVar string) (sys.Result, bool, error) {
 	if err := ctx.Err(); err != nil {
 		// The caller's interrupt is the error, so it exits with its signal code (LOOP-5).
 		if ie := s.Err(); ie != nil {
-			return sys.Result{}, ie
+			return sys.Result{}, false, ie
 		}
-		return sys.Result{}, err
+		return sys.Result{}, false, err
 	}
 	runID, err := newAcceptanceRunID()
 	if err != nil {
-		return sys.Result{}, err
+		return sys.Result{}, false, err
 	}
 	markerFile, err := newAcceptanceMarkerFile()
 	if err != nil {
-		return sys.Result{}, err
+		return sys.Result{}, false, err
 	}
 	defer os.Remove(markerFile)
 	env := tools.env()
@@ -215,11 +216,17 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l 
 	env[markerVar] = runID
 	script := acceptanceReaped(acceptanceScript(markerFile, command))
 	var res sys.Result
+	var reportStopped bool
 	timing, _ := ctx.Value(commandTimingKey{}).(*commandTiming)
 	before := groupSet(s)
 	began := time.Now()
+	var watch *reportStop
+	if markerVar == acceptanceMarker && extra["KOGEN_ACCEPTANCE_REPORT"] != "" {
+		watch = watchReport(s, before, extra["KOGEN_ACCEPTANCE_REPORT"], l)
+		defer watch.end()
+	}
 	if a := attemptFrom(ctx); a != nil {
-		res, err = a.run(ctx, s, command, script, dir, env)
+		res, reportStopped, err = a.run(ctx, s, command, script, dir, env, watch)
 	} else {
 		opts := sys.Options{Env: env, KillGroupOnExit: true}
 		if markerVar == acceptanceMarker {
@@ -230,6 +237,10 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l 
 			return s.RunContext(ctx, script, dir, opts)
 		})
 		res.Output = attemptFrom(ctx).Redact(res.Output)
+		if err == nil && watch.end() {
+			reportStopped = true
+			res.Status, res.TimedOut = 0, false
+		}
 	}
 	if timing != nil {
 		timing.wallMS = time.Since(began).Milliseconds()
@@ -243,10 +254,11 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l 
 	if ctx.Err() != nil {
 		if ie := s.Err(); ie != nil {
 			res, err = sys.Result{}, ie
+			reportStopped = false
 		}
 	}
 	logSweep(l, name, markerVar, runID, markerFile)
-	return res, err
+	return res, reportStopped, err
 }
 
 func logSweep(l Logger, name, markerVar, runID, markerFile string) {

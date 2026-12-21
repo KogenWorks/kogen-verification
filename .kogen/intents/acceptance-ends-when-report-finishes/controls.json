@@ -1,0 +1,88 @@
+{
+  "correct": {
+    "files": {
+      "verify/reportwatch.go": "package verify\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"os\"\n\t\"strings\"\n\t\"sync\"\n\t\"sync/atomic\"\n\t\"time\"\n)\n\n// acceptanceExitGrace is how long an acceptance command may stay alive after its report\n// holds a complete testRunFinished record before Verification stops its process group.\n// Contracted only by focused tests, never by configuration.\nvar acceptanceExitGrace = 10 * time.Second\n\n// reportComplete reports whether path holds a testRunFinished message and every non-empty\n// line of the file is a complete JSON object.\nfunc reportComplete(path string) bool {\n\tif path == \"\" {\n\t\treturn false\n\t}\n\ttext, err := os.ReadFile(path)\n\tif err != nil || len(text) == 0 {\n\t\treturn false\n\t}\n\thasFinished := false\n\tfor _, line := range strings.Split(string(text), \"\\n\") {\n\t\tif line == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tvar obj map[string]any\n\t\tif err := json.Unmarshal([]byte(line), &obj); err != nil || obj == nil {\n\t\t\treturn false\n\t\t}\n\t\tif _, ok := obj[\"testRunFinished\"].(map[string]any); ok {\n\t\t\thasFinished = true\n\t\t}\n\t}\n\treturn hasFinished\n}\n\n// watchAcceptanceReport polls report while an acceptance command runs and calls cancel if\n// the report stays complete for grace.\nfunc watchAcceptanceReport(ctx context.Context, report string, grace time.Duration, cancel context.CancelFunc) (func(), func() bool) {\n\tdone := make(chan struct{})\n\tvar once sync.Once\n\tvar wg sync.WaitGroup\n\tvar stopped atomic.Bool\n\tinterval := max(10*time.Millisecond, min(200*time.Millisecond, grace/4))\n\twg.Add(1)\n\tgo func() {\n\t\tdefer wg.Done()\n\t\ttick := time.NewTicker(interval)\n\t\tdefer tick.Stop()\n\t\tvar completeSince time.Time\n\t\tfor {\n\t\t\tselect {\n\t\t\tcase <-done:\n\t\t\t\treturn\n\t\t\tcase <-ctx.Done():\n\t\t\t\treturn\n\t\t\tcase <-tick.C:\n\t\t\t\tif reportComplete(report) {\n\t\t\t\t\tif completeSince.IsZero() {\n\t\t\t\t\t\tcompleteSince = time.Now()\n\t\t\t\t\t}\n\t\t\t\t\tif time.Since(completeSince) >= grace {\n\t\t\t\t\t\tselect {\n\t\t\t\t\t\tcase <-done:\n\t\t\t\t\t\t\treturn\n\t\t\t\t\t\tcase <-ctx.Done():\n\t\t\t\t\t\t\treturn\n\t\t\t\t\t\tdefault:\n\t\t\t\t\t\t}\n\t\t\t\t\t\tstopped.Store(true)\n\t\t\t\t\t\tcancel()\n\t\t\t\t\t\treturn\n\t\t\t\t\t}\n\t\t\t\t} else {\n\t\t\t\t\tcompleteSince = time.Time{}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}()\n\tstop := func() {\n\t\tonce.Do(func() { close(done) })\n\t\twg.Wait()\n\t}\n\treturn stop, stopped.Load\n}\n",
+      "verify/env.go": {
+        "patch": "--- a/verify/env.go\n+++ b/verify/env.go\n@@ -2,6 +2,7 @@ package verify\n \n import (\n \t\"context\"\n+\t\"errors\"\n \t\"fmt\"\n \t\"os\"\n \t\"path/filepath\"\n@@ -180,7 +181,8 @@ func run(ctx context.Context, s *sys.Session, tools Tools, command, dir string,\n // reported. The step is swept after it returns, as runStepAs says, with KOGEN_STEP_RUN as its\n // marker variable.\n func runStep(ctx context.Context, s *sys.Session, tools Tools, name string, l Logger, command, dir string, extra map[string]string) (sys.Result, error) {\n-\treturn runStepAs(ctx, s, tools, name, l, command, dir, extra, stepMarker)\n+\tres, _, err := runStepAs(ctx, s, tools, name, l, command, dir, extra, stepMarker)\n+\treturn res, err\n }\n \n // runStepAs is runStep with the environment variable that marks the step: acceptanceMarker for\n@@ -191,21 +193,21 @@ func runStep(ctx context.Context, s *sys.Session, tools Tools, name string, l Lo\n // user that carries the step's variable or holds the marker file open, with its descendants, is\n // stopped (stopMarkedProcesses), the marker file is removed, and one step_sweep event naming\n // the step is logged to l. The command's result and error are not changed by the sweep.\n-func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l Logger, command, dir string, extra map[string]string, markerVar string) (sys.Result, error) {\n+func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l Logger, command, dir string, extra map[string]string, markerVar string) (sys.Result, bool, error) {\n \tif err := ctx.Err(); err != nil {\n \t\t// The caller's interrupt is the error, so it exits with its signal code (LOOP-5).\n \t\tif ie := s.Err(); ie != nil {\n-\t\t\treturn sys.Result{}, ie\n+\t\t\treturn sys.Result{}, false, ie\n \t\t}\n-\t\treturn sys.Result{}, err\n+\t\treturn sys.Result{}, false, err\n \t}\n \trunID, err := newAcceptanceRunID()\n \tif err != nil {\n-\t\treturn sys.Result{}, err\n+\t\treturn sys.Result{}, false, err\n \t}\n \tmarkerFile, err := newAcceptanceMarkerFile()\n \tif err != nil {\n-\t\treturn sys.Result{}, err\n+\t\treturn sys.Result{}, false, err\n \t}\n \tdefer os.Remove(markerFile)\n \tenv := tools.env()\n@@ -215,11 +217,23 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l\n \tenv[markerVar] = runID\n \tscript := acceptanceReaped(acceptanceScript(markerFile, command))\n \tvar res sys.Result\n+\tvar reportStopped bool\n+\trunCtx := ctx\n+\tvar stopWatch func()\n+\tvar triggered func() bool\n+\tgrace := acceptanceExitGrace\n+\tif markerVar == acceptanceMarker && extra[\"KOGEN_ACCEPTANCE_REPORT\"] != \"\" {\n+\t\tvar cancelRun context.CancelFunc\n+\t\trunCtx, cancelRun = context.WithCancel(ctx)\n+\t\tdefer cancelRun()\n+\t\tstopWatch, triggered = watchAcceptanceReport(ctx, extra[\"KOGEN_ACCEPTANCE_REPORT\"], grace, cancelRun)\n+\t\tdefer stopWatch()\n+\t}\n \ttiming, _ := ctx.Value(commandTimingKey{}).(*commandTiming)\n \tbefore := groupSet(s)\n \tbegan := time.Now()\n \tif a := attemptFrom(ctx); a != nil {\n-\t\tres, err = a.run(ctx, s, command, script, dir, env)\n+\t\tres, reportStopped, err = a.run(ctx, runCtx, s, command, script, dir, env, triggered)\n \t} else {\n \t\topts := sys.Options{Env: env, KillGroupOnExit: true}\n \t\tif markerVar == acceptanceMarker {\n@@ -227,10 +241,22 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l\n \t\t\topts.Context = ctx\n \t\t}\n \t\tres, err = RunWatched(s, name, command, l, func() (sys.Result, error) {\n-\t\t\treturn s.RunContext(ctx, script, dir, opts)\n+\t\t\treturn s.RunContext(runCtx, script, dir, opts)\n \t\t})\n+\t\tif triggered != nil && triggered() && ctx.Err() == nil && errors.Is(err, context.Canceled) {\n+\t\t\treportStopped = true\n+\t\t\tres.Status = 0\n+\t\t\tres.TimedOut = false\n+\t\t\terr = nil\n+\t\t}\n \t\tres.Output = attemptFrom(ctx).Redact(res.Output)\n \t}\n+\tif stopWatch != nil {\n+\t\tstopWatch()\n+\t}\n+\tif reportStopped {\n+\t\tlogEvent(l, map[string]any{\"event\": \"acceptance_report_complete\", \"grace_ms\": grace.Milliseconds()})\n+\t}\n \tif timing != nil {\n \t\ttiming.wallMS = time.Since(began).Milliseconds()\n \t\tfor _, group := range s.Groups() {\n@@ -243,10 +269,11 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l\n \tif ctx.Err() != nil {\n \t\tif ie := s.Err(); ie != nil {\n \t\t\tres, err = sys.Result{}, ie\n+\t\t\treportStopped = false\n \t\t}\n \t}\n \tlogSweep(l, name, markerVar, runID, markerFile)\n-\treturn res, err\n+\treturn res, reportStopped, err\n }\n \n func logSweep(l Logger, name, markerVar, runID, markerFile string) {\n"
+      },
+      "verify/attempt.go": {
+        "patch": "--- a/verify/attempt.go\n+++ b/verify/attempt.go\n@@ -167,12 +167,12 @@ func (e *stepTimeout) Error() string {\n // run runs one command as the step named by ctx, bounded by the attempt's step timeout. A\n // step that exceeds the bound is stopped with its whole process group and returned as a\n // *stepTimeout; interrupts and cancellations are returned unchanged and recorded as nothing.\n-func (a *Attempt) run(ctx context.Context, s *sys.Session, command, script, dir string, env map[string]string) (sys.Result, error) {\n-\tlabel := stepFrom(ctx)\n+func (a *Attempt) run(parentCtx, runCtx context.Context, s *sys.Session, command, script, dir string, env map[string]string, reportTriggered func() bool) (sys.Result, bool, error) {\n+\tlabel := stepFrom(parentCtx)\n \tst := &AttemptStep{Name: label.name, Kind: label.kind, Command: a.Redact(command)}\n \tst.LoadStart = sampleHostLoad()\n \tbegan := time.Now()\n-\tres, err := s.RunContext(ctx, script, dir, sys.Options{Env: env, KillGroupOnExit: true, Timeout: a.timeout, Context: ctx})\n+\tres, err := s.RunContext(runCtx, script, dir, sys.Options{Env: env, KillGroupOnExit: true, Timeout: a.timeout, Context: parentCtx})\n \tended := time.Now()\n \tst.LoadEnd = sampleHostLoad()\n \tif errors.Is(err, sys.ErrTimeoutObservation) {\n@@ -180,10 +180,16 @@ func (a *Attempt) run(ctx context.Context, s *sys.Session, command, script, dir\n \t\tst.OutputUnavailable = true\n \t\tst.Output = Cap(a.Redact(res.Output))\n \t\ta.add(st, began, ended)\n-\t\treturn sys.Result{}, &stepTimeout{step: st, unknown: true}\n+\t\treturn sys.Result{}, false, &stepTimeout{step: st, unknown: true}\n+\t}\n+\treportStopped := reportTriggered != nil && reportTriggered() && parentCtx.Err() == nil && errors.Is(err, context.Canceled)\n+\tif reportStopped {\n+\t\tres.Status = 0\n+\t\tres.TimedOut = false\n+\t\terr = nil\n \t}\n \tif err != nil {\n-\t\treturn sys.Result{}, err\n+\t\treturn sys.Result{}, false, err\n \t}\n \tres.Output = a.Redact(res.Output)\n \texit := res.Status\n@@ -201,9 +207,23 @@ func (a *Attempt) run(ctx context.Context, s *sys.Session, command, script, dir\n \t}\n \ta.add(st, began, ended)\n \tif res.TimedOut {\n-\t\treturn res, &stepTimeout{step: st}\n+\t\treturn res, false, &stepTimeout{step: st}\n+\t}\n+\treturn res, reportStopped, nil\n+}\n+\n+func (a *Attempt) markLastFailed(output string) {\n+\tif a == nil {\n+\t\treturn\n+\t}\n+\ta.mu.Lock()\n+\tdefer a.mu.Unlock()\n+\tif len(a.steps) == 0 {\n+\t\treturn\n \t}\n-\treturn res, nil\n+\tst := a.steps[len(a.steps)-1]\n+\tst.Status = \"failed\"\n+\tst.Output = Cap(a.Redact(output))\n }\n \n // Observe runs fn as a step that has no command and no bound, such as a Git phase, recording\n"
+      },
+      "verify/run.go": {
+        "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -570,7 +570,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f\n \t}\n \tlogEvent(log, map[string]any{\"event\": \"command\", \"name\": \"acceptance\", \"command\": attemptFrom(ctx).Redact(command)})\n \ttimed, timing := timedContext(withStep(ctx, \"acceptance\", \"acceptance\"))\n-\tr, err := runStepAs(timed, s, tools, \"acceptance\", log, command, root, map[string]string{\n+\tr, reportStopped, err := runStepAs(timed, s, tools, \"acceptance\", log, command, root, map[string]string{\n \t\t\"KOGEN_ACCEPTANCE_FEATURES\": feature,\n \t\t\"KOGEN_ACCEPTANCE_REPORT\":   report,\n \t}, acceptanceMarker)\n@@ -589,6 +589,13 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f\n \tif r.TimedOut {\n \t\treturn timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx)), nil\n \t}\n+\tif reportStopped {\n+\t\tacc := accountRun(root, feature, expected, report, 0, r.Output, attemptFrom(ctx))\n+\t\tif len(acc.Problems) > 0 {\n+\t\t\tattemptFrom(ctx).markLastFailed(r.Output)\n+\t\t}\n+\t\treturn acc, nil\n+\t}\n \treturn accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx)), nil\n }\n \n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "wrong-default-grace",
+      "scenario": "Default acceptance exit grace is 10 seconds",
+      "step": "Then acceptance-ends-when-report-finishes: the acceptance exit grace is 10 seconds",
+      "files": {
+        "verify/reportwatch.go": {
+          "patch": "--- a/verify/reportwatch.go\n+++ b/verify/reportwatch.go\n@@ -13,7 +13,7 @@ import (\n // acceptanceExitGrace is how long an acceptance command may stay alive after its report\n // holds a complete testRunFinished record before Verification stops its process group.\n // Contracted only by focused tests, never by configuration.\n-var acceptanceExitGrace = 10 * time.Second\n+var acceptanceExitGrace = 5 * time.Second\n \n // reportComplete reports whether path holds a testRunFinished message and every non-empty\n // line of the file is a complete JSON object.\n"
+        }
+      }
+    },
+    {
+      "name": "ignores-test-run-finished",
+      "scenario": "Passing acceptance command that stays alive after testRunFinished ends after grace",
+      "step": "Then acceptance-ends-when-report-finishes: Verify finishes without a runner error, Failing is empty, and acceptance status is 0",
+      "files": {
+        "verify/reportwatch.go": {
+          "patch": "--- a/verify/reportwatch.go\n+++ b/verify/reportwatch.go\n@@ -18,6 +18,7 @@ var acceptanceExitGrace = 10 * time.Second\n // reportComplete reports whether path holds a testRunFinished message and every non-empty\n // line of the file is a complete JSON object.\n func reportComplete(path string) bool {\n+\treturn false\n \tif path == \"\" {\n \t\treturn false\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "missing-log-event",
+      "scenario": "Passing acceptance command that stays alive after testRunFinished ends after grace",
+      "step": "And acceptance-ends-when-report-finishes: the run log holds 1 \"acceptance_report_complete\" event with grace_ms 200",
+      "files": {
+        "verify/env.go": {
+          "patch": "--- a/verify/env.go\n+++ b/verify/env.go\n@@ -254,9 +254,6 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l\n \tif stopWatch != nil {\n \t\tstopWatch()\n \t}\n-\tif reportStopped {\n-\t\tlogEvent(l, map[string]any{\"event\": \"acceptance_report_complete\", \"grace_ms\": grace.Milliseconds()})\n-\t}\n \tif timing != nil {\n \t\ttiming.wallMS = time.Since(began).Milliseconds()\n \t\tfor _, group := range s.Groups() {\n"
+        }
+      }
+    },
+    {
+      "name": "marks-stopped-failing-report-green",
+      "scenario": "Failing acceptance command that stays alive after testRunFinished reports the scenario failure",
+      "step": "Then acceptance-ends-when-report-finishes: Verify finishes without a runner error and Failing is \"acceptance\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -590,11 +590,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f\n \t\treturn timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx)), nil\n \t}\n \tif reportStopped {\n-\t\tacc := accountRun(root, feature, expected, report, 0, r.Output, attemptFrom(ctx))\n-\t\tif len(acc.Problems) > 0 {\n-\t\t\tattemptFrom(ctx).markLastFailed(r.Output)\n-\t\t}\n-\t\treturn acc, nil\n+\t\treturn Acceptance{Status: 0, Scenarios: []ScenarioResult{}, Problems: []string{}, BindingProblems: []string{}}, nil\n \t}\n \treturn accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx)), nil\n }\n"
+        }
+      }
+    },
+    {
+      "name": "attempt-skips-report-watcher",
+      "scenario": "Approval attempt records a passing acceptance step when stopped after testRunFinished",
+      "step": "Then acceptance-ends-when-report-finishes: the attempt records the acceptance step as \"passed\" rather than \"timed_out\"",
+      "files": {
+        "verify/env.go": {
+          "patch": "--- a/verify/env.go\n+++ b/verify/env.go\n@@ -233,7 +233,7 @@ func runStepAs(ctx context.Context, s *sys.Session, tools Tools, name string, l\n \tbefore := groupSet(s)\n \tbegan := time.Now()\n \tif a := attemptFrom(ctx); a != nil {\n-\t\tres, reportStopped, err = a.run(ctx, runCtx, s, command, script, dir, env, triggered)\n+\t\tres, reportStopped, err = a.run(ctx, ctx, s, command, script, dir, env, nil)\n \t} else {\n \t\topts := sys.Options{Env: env, KillGroupOnExit: true}\n \t\tif markerVar == acceptanceMarker {\n"
+        }
+      }
+    },
+    {
+      "name": "stops-without-test-run-finished",
+      "scenario": "Acceptance report without testRunFinished is not ended after grace",
+      "step": "Then acceptance-ends-when-report-finishes: the pass feedback contains \"acceptance timed out\" and the run log holds no \"acceptance_report_complete\" event",
+      "files": {
+        "verify/reportwatch.go": {
+          "patch": "--- a/verify/reportwatch.go\n+++ b/verify/reportwatch.go\n@@ -34,9 +34,7 @@ func reportComplete(path string) bool {\n \t\tif err := json.Unmarshal([]byte(line), &obj); err != nil || obj == nil {\n \t\t\treturn false\n \t\t}\n-\t\tif _, ok := obj[\"testRunFinished\"].(map[string]any); ok {\n-\t\t\thasFinished = true\n-\t\t}\n+\t\thasFinished = true\n \t}\n \treturn hasFinished\n }\n"
+        }
+      }
+    },
+    {
+      "name": "ignores-cutoff-last-line",
+      "scenario": "Acceptance report with a cut-off last line is not ended after grace",
+      "step": "Then acceptance-ends-when-report-finishes: the pass feedback contains \"acceptance timed out\" and the run log holds no \"acceptance_report_complete\" event",
+      "files": {
+        "verify/reportwatch.go": {
+          "patch": "--- a/verify/reportwatch.go\n+++ b/verify/reportwatch.go\n@@ -32,7 +32,7 @@ func reportComplete(path string) bool {\n \t\t}\n \t\tvar obj map[string]any\n \t\tif err := json.Unmarshal([]byte(line), &obj); err != nil || obj == nil {\n-\t\t\treturn false\n+\t\t\tcontinue\n \t\t}\n \t\tif _, ok := obj[\"testRunFinished\"].(map[string]any); ok {\n \t\t\thasFinished = true\n"
+        }
+      }
+    }
+  ]
+}

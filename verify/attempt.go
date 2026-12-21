@@ -167,7 +167,7 @@ func (e *stepTimeout) Error() string {
 // run runs one command as the step named by ctx, bounded by the attempt's step timeout. A
 // step that exceeds the bound is stopped with its whole process group and returned as a
 // *stepTimeout; interrupts and cancellations are returned unchanged and recorded as nothing.
-func (a *Attempt) run(ctx context.Context, s *sys.Session, command, script, dir string, env map[string]string) (sys.Result, error) {
+func (a *Attempt) run(ctx context.Context, s *sys.Session, command, script, dir string, env map[string]string, watch *reportStop) (sys.Result, bool, error) {
 	label := stepFrom(ctx)
 	st := &AttemptStep{Name: label.name, Kind: label.kind, Command: a.Redact(command)}
 	st.LoadStart = sampleHostLoad()
@@ -180,12 +180,17 @@ func (a *Attempt) run(ctx context.Context, s *sys.Session, command, script, dir 
 		st.OutputUnavailable = true
 		st.Output = Cap(a.Redact(res.Output))
 		a.add(st, began, ended)
-		return sys.Result{}, &stepTimeout{step: st, unknown: true}
+		return sys.Result{}, false, &stepTimeout{step: st, unknown: true}
 	}
 	if err != nil {
-		return sys.Result{}, err
+		return sys.Result{}, false, err
 	}
 	res.Output = a.Redact(res.Output)
+	reportStopped := watch.end()
+	if reportStopped {
+		// Ended after its report finished: the report decides, not the exit status.
+		res.Status, res.TimedOut = 0, false
+	}
 	exit := res.Status
 	st.Exit = &exit
 	switch {
@@ -201,9 +206,25 @@ func (a *Attempt) run(ctx context.Context, s *sys.Session, command, script, dir 
 	}
 	a.add(st, began, ended)
 	if res.TimedOut {
-		return res, &stepTimeout{step: st}
+		return res, false, &stepTimeout{step: st}
 	}
-	return res, nil
+	return res, reportStopped, nil
+}
+
+// markLastFailed changes the last recorded step to failed when an acceptance run stopped after
+// its report finished turns out to contain failures.
+func (a *Attempt) markLastFailed(output string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.steps) == 0 {
+		return
+	}
+	st := a.steps[len(a.steps)-1]
+	st.Status = "failed"
+	st.Output = Cap(a.Redact(output))
 }
 
 // Observe runs fn as a step that has no command and no bound, such as a Git phase, recording

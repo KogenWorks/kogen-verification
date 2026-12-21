@@ -570,7 +570,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 	}
 	logEvent(log, map[string]any{"event": "command", "name": "acceptance", "command": attemptFrom(ctx).Redact(command)})
 	timed, timing := timedContext(withStep(ctx, "acceptance", "acceptance"))
-	r, err := runStepAs(timed, s, tools, "acceptance", log, command, root, map[string]string{
+	r, reportStopped, err := runStepAs(timed, s, tools, "acceptance", log, command, root, map[string]string{
 		"KOGEN_ACCEPTANCE_FEATURES": feature,
 		"KOGEN_ACCEPTANCE_REPORT":   report,
 	}, acceptanceMarker)
@@ -589,7 +589,11 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 	if r.TimedOut {
 		return timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx)), nil
 	}
-	return accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx)), nil
+	acc := accountRun(root, feature, expected, report, r.Status, r.Output, attemptFrom(ctx))
+	if reportStopped && len(acc.Problems) > 0 {
+		attemptFrom(ctx).markLastFailed(r.Output)
+	}
+	return acc, nil
 }
 
 func timedOutAcceptance(report string, r sys.Result, wallMS int64, endedAt string, attempt *Attempt) Acceptance {
