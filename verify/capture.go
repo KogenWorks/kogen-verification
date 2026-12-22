@@ -35,9 +35,9 @@ type IgnoredCapture struct {
 	Reason string `json:"reason"`
 }
 
-// captureBaseDir returns the directory next to report where per-run capture
-// staging and custody directories live, falling back to os.TempDir when report
-// is empty or sits inside any of excludedRoots.
+// captureBaseDir returns the directory in which the fresh KOGEN_CAPTURE_DIR
+// folder of a run is made: the one holding report, or os.TempDir when report is
+// empty or sits inside any of excludedRoots.
 func captureBaseDir(report string, excludedRoots ...string) string {
 	if report == "" {
 		return os.TempDir()

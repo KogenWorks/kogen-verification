@@ -601,8 +601,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		}
 		return Acceptance{}, err
 	}
-	captureBase := captureBaseDir(report, root, checkoutRoot)
-	captureDir, err := os.MkdirTemp(captureBase, "kogen-capture-")
+	captureDir, err := os.MkdirTemp(captureBaseDir(report, root, checkoutRoot), "kogen-capture-")
 	if err != nil {
 		if maintained {
 			return Acceptance{Status: 1, Scenarios: []ScenarioResult{}, Problems: []string{err.Error()}, BindingProblems: []string{}}, nil
@@ -632,7 +631,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 	}
 	if r.TimedOut {
 		acc := timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx))
-		captures, capErr := collectCaptures(captureDir, captureBase, tree)
+		captures, capErr := collectCaptures(captureDir, filepath.Dir(report), tree)
 		if capErr != nil {
 			return Acceptance{}, capErr
 		}
@@ -647,7 +646,7 @@ func runFeature(ctx context.Context, s *sys.Session, root string, tools Tools, f
 		}
 		attemptFrom(ctx).markLastFailed(r.Output)
 	}
-	captures, err := collectCaptures(captureDir, captureBase, tree)
+	captures, err := collectCaptures(captureDir, filepath.Dir(report), tree)
 	if err != nil {
 		if maintained {
 			acc.Problems = append(acc.Problems, err.Error())

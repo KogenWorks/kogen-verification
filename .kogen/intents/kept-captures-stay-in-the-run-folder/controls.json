@@ -1,0 +1,74 @@
+{
+  "correct": {
+    "files": {
+      "verify/run.go": {
+        "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -601,8 +601,7 @@\n \t\t}\n \t\treturn Acceptance{}, err\n \t}\n-\tcaptureBase := captureBaseDir(report, root, checkoutRoot)\n-\tcaptureDir, err := os.MkdirTemp(captureBase, \"kogen-capture-\")\n+\tcaptureDir, err := os.MkdirTemp(captureBaseDir(report, root, checkoutRoot), \"kogen-capture-\")\n \tif err != nil {\n \t\tif maintained {\n \t\t\treturn Acceptance{Status: 1, Scenarios: []ScenarioResult{}, Problems: []string{err.Error()}, BindingProblems: []string{}}, nil\n@@ -632,7 +631,7 @@\n \t}\n \tif r.TimedOut {\n \t\tacc := timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx))\n-\t\tcaptures, capErr := collectCaptures(captureDir, captureBase, tree)\n+\t\tcaptures, capErr := collectCaptures(captureDir, filepath.Dir(report), tree)\n \t\tif capErr != nil {\n \t\t\treturn Acceptance{}, capErr\n \t\t}\n@@ -647,7 +646,7 @@\n \t\t}\n \t\tattemptFrom(ctx).markLastFailed(r.Output)\n \t}\n-\tcaptures, err := collectCaptures(captureDir, captureBase, tree)\n+\tcaptures, err := collectCaptures(captureDir, filepath.Dir(report), tree)\n \tif err != nil {\n \t\tif maintained {\n \t\t\tacc.Problems = append(acc.Problems, err.Error())\n"
+      },
+      "verify/capture.go": {
+        "patch": "--- a/verify/capture.go\n+++ b/verify/capture.go\n@@ -35,9 +35,9 @@\n \tReason string `json:\"reason\"`\n }\n \n-// captureBaseDir returns the directory next to report where per-run capture\n-// staging and custody directories live, falling back to os.TempDir when report\n-// is empty or sits inside any of excludedRoots.\n+// captureBaseDir returns the directory next to report where the per-run\n+// KOGEN_CAPTURE_DIR lives, falling back to os.TempDir when report is empty or\n+// sits inside any of excludedRoots. Kept copies always go next to report.\n func captureBaseDir(report string, excludedRoots ...string) string {\n \tif report == \"\" {\n \t\treturn os.TempDir()\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "the record names the removed capture folder instead of the kept file",
+      "scenario": "The kept copy is in the run folder",
+      "step": "And kept-captures-stay-in-the-run-folder: the recorded path of \"home.png\" is inside the run folder and the file there has the bytes the command wrote",
+      "files": {
+        "verify/capture.go": {
+          "patch": "--- a/verify/capture.go\n+++ b/verify/capture.go\n@@ -161,7 +161,7 @@\n \t\t\tsum := sha256.Sum256(data)\n \t\t\tkept = append(kept, KeptCapture{\n \t\t\t\tName:   name,\n-\t\t\t\tPath:   dest,\n+\t\t\t\tPath:   full,\n \t\t\t\tSHA256: hex.EncodeToString(sum[:]),\n \t\t\t\tSize:   int64(len(data)),\n \t\t\t\tTree:   tree,\n"
+        }
+      }
+    },
+    {
+      "name": "KOGEN_CAPTURE_DIR also moves into the run folder inside the checkout",
+      "scenario": "The kept copy is in the run folder",
+      "step": "And kept-captures-stay-in-the-run-folder: KOGEN_CAPTURE_DIR was an empty folder outside the checkout and the scratch copy and is gone after the run",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -601,7 +601,7 @@\n \t\t}\n \t\treturn Acceptance{}, err\n \t}\n-\tcaptureDir, err := os.MkdirTemp(captureBaseDir(report, root, checkoutRoot), \"kogen-capture-\")\n+\tcaptureDir, err := os.MkdirTemp(filepath.Dir(report), \"kogen-capture-\")\n \tif err != nil {\n \t\tif maintained {\n \t\t\treturn Acceptance{Status: 1, Scenarios: []ScenarioResult{}, Problems: []string{err.Error()}, BindingProblems: []string{}}, nil\n"
+        }
+      }
+    },
+    {
+      "name": "a second copy is still left in the system temp folder",
+      "scenario": "The system temp folder holds no kept copy",
+      "step": "Then kept-captures-stay-in-the-run-folder: the system temp folder holds no entry whose name starts with \"captures-\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -646,6 +646,9 @@\n \t\t}\n \t\tattemptFrom(ctx).markLastFailed(r.Output)\n \t}\n+\tif _, err := collectCaptures(captureDir, captureBaseDir(report, root, checkoutRoot), tree); err != nil {\n+\t\treturn Acceptance{}, err\n+\t}\n \tcaptures, err := collectCaptures(captureDir, filepath.Dir(report), tree)\n \tif err != nil {\n \t\tif maintained {\n"
+        }
+      }
+    },
+    {
+      "name": "a Verify without a run folder leaves its temporary report folder behind",
+      "scenario": "The system temp folder holds no kept copy",
+      "step": "Then kept-captures-stay-in-the-run-folder: the recorded file of \"home.png\" is gone and no copy of it is left in the system temp folder",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -216,7 +216,6 @@\n \t\treport = filepath.Join(in.RunDir, fmt.Sprintf(\"acceptance-%d.ndjson\", in.N))\n \t} else {\n \t\tdir := sys.TmpPath(\"kogen-verify-report\")\n-\t\tdefer os.RemoveAll(dir)\n \t\treport = filepath.Join(dir, \"acceptance.ndjson\")\n \t}\n \tmodel := in.model()\n"
+        }
+      }
+    },
+    {
+      "name": "a run stopped at the time limit still keeps its copy in the system temp folder",
+      "scenario": "A run stopped at the acceptance time limit keeps its copy in the run folder",
+      "step": "And kept-captures-stay-in-the-run-folder: the recorded path of \"home.png\" is inside the run folder and the file there has the bytes the command wrote",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -631,7 +631,7 @@\n \t}\n \tif r.TimedOut {\n \t\tacc := timedOutAcceptance(report, r, timing.wallMS, time.Now().UTC().Format(time.RFC3339Nano), attemptFrom(ctx), acceptanceLimitFrom(ctx))\n-\t\tcaptures, capErr := collectCaptures(captureDir, filepath.Dir(report), tree)\n+\t\tcaptures, capErr := collectCaptures(captureDir, captureBaseDir(report, root, checkoutRoot), tree)\n \t\tif capErr != nil {\n \t\t\treturn Acceptance{}, capErr\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "all runs share one kept folder, so a later pass overwrites the earlier file",
+      "scenario": "Two passes on two trees keep two files in the run folder",
+      "step": "Then kept-captures-stay-in-the-run-folder: each record names its own \"home.png\" inside the run folder with the bytes of its own pass and its own tree",
+      "files": {
+        "verify/capture.go": {
+          "patch": "--- a/verify/capture.go\n+++ b/verify/capture.go\n@@ -148,8 +148,8 @@\n \t\t\t\tcontinue\n \t\t\t}\n \t\t\tif custodyDir == \"\" {\n-\t\t\t\tcustodyDir, err = os.MkdirTemp(custodyBase, \"captures-\")\n-\t\t\t\tif err != nil {\n+\t\t\t\tcustodyDir = filepath.Join(custodyBase, \"captures\")\n+\t\t\t\tif err := os.MkdirAll(custodyDir, 0o700); err != nil {\n \t\t\t\t\treturn nil, err\n \t\t\t\t}\n \t\t\t}\n"
+        }
+      }
+    }
+  ]
+}

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testSamplePNG(t *testing.T) ([]byte, string) {
@@ -579,4 +580,109 @@ func parseKeyValues(t *testing.T, path string) map[string]string {
 		}
 	}
 	return kv
+}
+
+// verifyInCheckoutRunDir runs one pass whose run folder is inside the checkout, as a
+// Build does. The acceptance command writes pngBytes as shot.png and then runs after.
+func verifyInCheckoutRunDir(t *testing.T, p *proj, n int, pngBytes []byte, after string) (Pass, string) {
+	t.Helper()
+	src := filepath.Join(p.Aux, fmt.Sprintf("source-%d.png", n))
+	if err := os.WriteFile(src, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.Config.Acceptance.Run = fmt.Sprintf(`cp %s "$KOGEN_CAPTURE_DIR/shot.png"; %s`, shellQuote(src), after)
+	s, _ := p.session()
+	in := p.input(n)
+	in.RunDir = filepath.Join(p.Root, ".kogen", "local", "run")
+	pass, err := Verify(context.Background(), s, in)
+	if err != nil {
+		t.Fatalf("Verify pass %d returned error: %v", n, err)
+	}
+	return pass, in.RunDir
+}
+
+// checkKeptInRunDir requires one kept capture inside runDir holding want.
+func checkKeptInRunDir(t *testing.T, pass Pass, runDir string, want []byte) KeptCapture {
+	t.Helper()
+	if pass.Acceptance == nil || pass.Acceptance.Captures == nil || len(pass.Acceptance.Captures.Kept) != 1 {
+		t.Fatalf("got acceptance %+v, want one kept capture", pass.Acceptance)
+	}
+	kept := pass.Acceptance.Captures.Kept[0]
+	if !pathInsideDir(kept.Path, runDir) {
+		t.Fatalf("got kept path %q, want a path inside run folder %q", kept.Path, runDir)
+	}
+	got, err := os.ReadFile(kept.Path)
+	if err != nil {
+		t.Fatalf("got error %v reading the kept file, want the file", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got other bytes in %q, want the bytes the command wrote", kept.Path)
+	}
+	return kept
+}
+
+func TestVerifyKeepsCaptureInRunDirInsideCheckout(t *testing.T) {
+	t.Parallel()
+	p := newProj(t)
+	pngBytes, _ := testSamplePNG(t)
+
+	pass, runDir := verifyInCheckoutRunDir(t, p, 1, pngBytes, fmt.Sprintf(`cp %s "$KOGEN_ACCEPTANCE_REPORT"`, shellQuote(p.Green)))
+	if !pass.Green {
+		t.Fatalf("got pass %+v, want green", pass)
+	}
+	checkKeptInRunDir(t, pass, runDir, pngBytes)
+}
+
+func TestVerifyRunDirInsideCheckoutLeavesNoCaptureInTemp(t *testing.T) {
+	tmp := isolateTmp(t)
+	p := newProj(t)
+	pngBytes, _ := testSamplePNG(t)
+
+	pass, _ := verifyInCheckoutRunDir(t, p, 1, pngBytes, fmt.Sprintf(`cp %s "$KOGEN_ACCEPTANCE_REPORT"`, shellQuote(p.Green)))
+	if !pass.Green {
+		t.Fatalf("got pass %+v, want green", pass)
+	}
+	if got := leftovers(t, tmp, "captures-"); len(got) != 0 {
+		t.Fatalf("got temp folder entries %v, want none starting with captures-", got)
+	}
+}
+
+func TestVerifyTimedOutRunKeepsCaptureInRunDirInsideCheckout(t *testing.T) {
+	t.Parallel()
+	p := newProj(t)
+	p.Config.Acceptance.Timeout = 3 * time.Second
+	p.Config.Acceptance.TimeoutExplicit = true
+	pngBytes, _ := testSamplePNG(t)
+
+	pass, runDir := verifyInCheckoutRunDir(t, p, 1, pngBytes, "sleep 60")
+	if pass.Acceptance == nil || !strings.HasPrefix(strings.Join(pass.Acceptance.Problems, "\n"), "acceptance timed out after ") {
+		t.Fatalf("got acceptance %+v, want a time-out problem", pass.Acceptance)
+	}
+	checkKeptInRunDir(t, pass, runDir, pngBytes)
+}
+
+func TestVerifyTwoPassesKeepTwoCapturesInRunDirInsideCheckout(t *testing.T) {
+	t.Parallel()
+	p := newProj(t)
+	first, _ := testSamplePNG(t)
+	var second bytes.Buffer
+	if err := png.Encode(&second, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	report := fmt.Sprintf(`cp %s "$KOGEN_ACCEPTANCE_REPORT"`, shellQuote(p.Green))
+
+	pass1, runDir := verifyInCheckoutRunDir(t, p, 1, first, report)
+	p.write("app.txt", "green-2\n")
+	p.commit("second tree")
+	pass2, _ := verifyInCheckoutRunDir(t, p, 2, second.Bytes(), report)
+
+	// Both kept files are read after the second pass, so an overwritten copy shows.
+	kept1 := checkKeptInRunDir(t, pass1, runDir, first)
+	kept2 := checkKeptInRunDir(t, pass2, runDir, second.Bytes())
+	if kept1.Path == kept2.Path {
+		t.Fatalf("got path %q twice, want two files", kept1.Path)
+	}
+	if kept1.Tree != pass1.Tree || kept2.Tree != pass2.Tree || kept1.Tree == kept2.Tree {
+		t.Fatalf("got trees %q and %q, want %q and %q", kept1.Tree, kept2.Tree, pass1.Tree, pass2.Tree)
+	}
 }
