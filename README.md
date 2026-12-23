@@ -2,7 +2,7 @@
 
 Kogen's deterministic verification: running checks, scenarios and models, and recording the evidence.
 
-It is a component of [Kogen](https://github.com/KogenAI/kogen), which pins an exact version of it and assembles the `kogen` program.
+It is a component of [Kogen](https://github.com/KogenWorks/kogen), which pins an exact version of it and assembles the `kogen` program.
 
 ## Packages
 
