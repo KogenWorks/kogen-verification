@@ -247,3 +247,33 @@ func TestNamedFeedbackVerboseTranscripts(t *testing.T) {
 		})
 	}
 }
+
+// A -run flag in a failure message requires its test only beside Go test output.
+func TestNamedFeedbackRunFlags(t *testing.T) {
+	t.Parallel()
+	const command = "go test ./orchard -run TestPear -count=1\n"
+	const noRunShown = "TestPear: did not run (the failure shows no run of it)"
+	const noRunInOutput = "TestPear: did not run (no run of it in the go test output)"
+	for _, tc := range []struct {
+		name, message string
+		unwritten     []string
+	}{
+		{name: "quoted line", message: `expected the line "To check one tree, run go test ./orchard -run TestPear -count=1" exactly once`},
+		{name: "quoted document with alternatives", message: "expected the document:\n# Orchard guide\nFAIL means a tree needs care.\nok to prune in winter.\n" +
+			"To check one tree, run go test ./orchard -run 'TestPear|TestPlum' -count=1\nFAIL"},
+		{name: "command alone", message: command},
+		{name: "ok package line", message: command + "ok  \texample.com/farm/orchard\t0.012s", unwritten: []string{noRunShown}},
+		{name: "FAIL package line", message: command + "FAIL\torchard [build failed]", unwritten: []string{noRunShown}},
+		{name: "verbose row", message: command + "=== RUN   TestPlum\n--- PASS: TestPlum (0.00s)", unwritten: []string{noRunInOutput}},
+		{name: "JSON event", message: command + `{"Action":"pass","Package":"example.com/farm/orchard","Test":"TestPlum"}`, unwritten: []string{noRunInOutput}},
+		{name: "no tests notice", message: command + "testing: warning: no tests to run", unwritten: []string{"TestPear: did not run (no tests to run)"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			block, unwritten := missingNamedTests(nil, []stepResult{{result: jmap{"status": "FAILED", "message": tc.message}}}, nil)
+			if !slices.Equal(unwritten, tc.unwritten) || (block == "") != (tc.unwritten == nil) {
+				t.Errorf("got block %q, unwritten %q; want unwritten %q and a block only with it", block, unwritten, tc.unwritten)
+			}
+		})
+	}
+}

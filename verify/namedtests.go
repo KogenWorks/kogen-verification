@@ -12,7 +12,8 @@ import (
 // for a test id given as a step argument) reports a bare assertion when they did not, such as
 // "must run exactly once: 0 !== 1". Feedback for such a failed step also names the required
 // ids, the command or package the acceptance ran them in and the step definition, derived
-// from the step's arguments and the run's own output rather than the assertion's wording.
+// from the step's arguments and the run's own output rather than the assertion's wording. A
+// `-run` flag in a failure that shows no Go test output is only quoted text and requires nothing.
 
 // stepDefinition is where a step definition is declared, as the report gives it.
 type stepDefinition struct {
@@ -26,6 +27,9 @@ var (
 	runSelectorRe = regexp.MustCompile(`-run[= ]\s*(?:'([^']*)'|"([^"]*)"|(\S+))`)
 	verboseRowRe  = regexp.MustCompile(`^\s*(?:=== (RUN)\s+|--- (SKIP|PASS|FAIL):\s+)(\S+)`)
 	goTestCommand = regexp.MustCompile(`go test\b[^;\n"]*`)
+	// packageRowRe is a package result line as Go prints it: "ok" or "FAIL", padding, a tab
+	// and the package. It is output of a test run but not a test row.
+	packageRowRe  = regexp.MustCompile(`(?m)^(?:ok|FAIL) *\t\S`)
 	selectorPunct = strings.NewReplacer("^", "", "$", "", "(", "", ")", "")
 )
 
@@ -114,9 +118,10 @@ func failureMessage(bad *stepResult) string {
 
 // missingNamedTests is the feedback block for a failed step whose required tests did not run,
 // or "" when the step names no tests or they all ran. The ids come from the step's arguments
-// and from `-run` selectors in the failure message. unwritten is the lines of the tests that
-// did not run at all (`<id>: did not run (<why>)`), without those of tests that exist but
-// were skipped.
+// and, when the failure message also shows Go test output (a verbose test row, a JSON test
+// event, the no-tests-to-run notice or a package result line), from its `-run` selectors.
+// unwritten is the lines of the tests that did not run at all (`<id>: did not run (<why>)`),
+// without those of tests that exist but were skipped.
 func missingNamedTests(tc jmap, results []stepResult, defs map[string]stepDefinition) (block string, unwritten []string) {
 	_, bad := worstStep(results)
 	if bad == nil {
@@ -150,15 +155,17 @@ func missingNamedTests(tc jmap, results []stepResult, defs map[string]stepDefini
 			}
 		}
 	}
-	for _, m := range runSelectorRe.FindAllStringSubmatch(msg, -1) {
-		for _, sel := range strings.Split(selectorPunct.Replace(m[1]+m[2]+m[3]), "|") {
-			id, _, _ := strings.Cut(sel, "/")
-			if testIDRe.MatchString(id) && !slices.Contains(ids, id) {
-				ids = append(ids, id)
+	rows := parseGoRows(msg)
+	if rows.seen || rows.noTests || packageRowRe.MatchString(msg) {
+		for _, m := range runSelectorRe.FindAllStringSubmatch(msg, -1) {
+			for _, sel := range strings.Split(selectorPunct.Replace(m[1]+m[2]+m[3]), "|") {
+				id, _, _ := strings.Cut(sel, "/")
+				if testIDRe.MatchString(id) && !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
 			}
 		}
 	}
-	rows := parseGoRows(msg)
 	// A test-like argument alone ("Example", "TestUser") is not a required test: the step must
 	// also name a package or its failure must show a go test run.
 	ran := len(packages) > 0 || rows.seen || rows.noTests || goTestCommand.MatchString(msg) || runSelectorRe.MatchString(msg)
