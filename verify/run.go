@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KogenAI/kogen-coordinator/git"
@@ -200,7 +201,8 @@ func Verify(ctx context.Context, s *sys.Session, in Input) (Pass, error) {
 // verify runs one pass over the current candidate (VER-6, VER-7, VER-9): the exact clean
 // candidate tree is materialized into a `kogen-verify-*` scratch directory with a synthetic
 // Git; setup commands run in order, then acceptance, the applicable model, maintained models, maintained features in supplied
-// order, and project checks with results in declaration order. A concurrent group stops at the first
+// order, and project checks with results in declaration order. A model check that already
+// passed in this Build is not run again (checkModelOnce). A concurrent group stops at the first
 // definitive red, retaining later work as speculative, cancelled, or not run. Files that changed in the scratch inputs or in the
 // checkout while the checks ran make the pass not green. The scratch directory is removed
 // whatever happens.
@@ -328,6 +330,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			logEvent(in.Log, id.event())
 			in.Log = &identityLogger{inner: in.Log, identity: id}
 		}
+		quintTools := sync.OnceValues(func() (string, bool) { return quintToolsID(s, in.Tools, scratch) })
 		red := false
 		for index := 0; index < len(items); index++ {
 			it := items[index]
@@ -405,7 +408,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				red = len(a.Problems) > 0
 			case "maintained":
 				maintainedIndex := slices.IndexFunc(in.MaintainedModels, func(m project.ModelSpec) bool { return m.Path == it.name })
-				m, err := CheckModel(ctx, s, scratch, in.Tools, &in.MaintainedModels[maintainedIndex], in.Evidence, in.Log)
+				m, err := checkModelOnce(ctx, s, in, scratch, &in.MaintainedModels[maintainedIndex], quintTools)
 				if err != nil {
 					return nil, false, tr.fail(causeRunner, err)
 				}
@@ -416,7 +419,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				tr.completed = append(tr.completed, it.name)
 				red = m.Failed()
 			case "model":
-				m, err := CheckModel(ctx, s, scratch, in.Tools, model, in.Evidence, in.Log)
+				m, err := checkModelOnce(ctx, s, in, scratch, model, quintTools)
 				if err != nil {
 					return nil, false, tr.fail(causeRunner, err)
 				}

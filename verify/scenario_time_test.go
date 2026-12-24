@@ -181,6 +181,37 @@ func TestAcceptanceScenariosMS(t *testing.T) {
 	}
 }
 
+// expiringContext is a context whose deadline passes when expire is called, so a test can put
+// the deadline inside a step however long the work before that step takes.
+type expiringContext struct {
+	context.Context
+	deadline time.Time // set before done is closed, read only after
+	done     chan struct{}
+}
+
+func (c *expiringContext) expire() {
+	c.deadline = time.Now()
+	close(c.done)
+}
+
+func (c *expiringContext) Done() <-chan struct{} { return c.done }
+
+func (c *expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *expiringContext) Deadline() (time.Time, bool) {
+	if c.Err() == nil {
+		return time.Time{}, false
+	}
+	return c.deadline, true
+}
+
 func TestPassAbortedTimeoutFields(t *testing.T) {
 	t.Run("step_timeout", func(t *testing.T) {
 		p := newProj(t)
@@ -210,22 +241,32 @@ func TestPassAbortedTimeoutFields(t *testing.T) {
 		s, _ := p.session()
 		log := &memLog{}
 		in := p.input(1)
-		in.Stage = &Stage{ID: "s1", Checks: []string{"sleep 5"}}
+		started := p.trace("started")
+		in.Stage = &Stage{ID: "s1", Checks: []string{"touch '" + started + "'; sleep 5"}}
 		in.Log = log
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		defer cancel()
+		ctx := &expiringContext{Context: context.Background(), done: make(chan struct{})}
+		go func() {
+			for !isRegular(started) {
+				select {
+				case <-t.Context().Done():
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			// Some of the check's time passes first, so that limit_ms is not zero.
+			time.Sleep(10 * time.Millisecond)
+			ctx.expire()
+		}()
 		_, err := Verify(ctx, s, in)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
 		}
 		ab := requireAborted(t, log, "timeout")
+		eq(t, "item", ab["item"], any("stage-s1-1"))
 		limitMS := ab["limit_ms"].(int64)
 		wallMS := ab["item_wall_ms"].(int64)
-		if limitMS < 0 || wallMS < 0 {
-			t.Fatalf("got negative timing limit_ms=%d item_wall_ms=%d", limitMS, wallMS)
-		}
-		if ab["item"] != "" && (limitMS == 0 || wallMS < limitMS) {
-			t.Fatalf("item=%v got limit_ms=%d item_wall_ms=%d, want limit_ms > 0 and item_wall_ms >= limit_ms", ab["item"], limitMS, wallMS)
+		if limitMS <= 0 || wallMS < limitMS {
+			t.Fatalf("got limit_ms=%d item_wall_ms=%d, want limit_ms > 0 and item_wall_ms >= limit_ms", limitMS, wallMS)
 		}
 	})
 
