@@ -25,7 +25,7 @@ func TestRedactorMasksKnownAndLabeledSecrets(t *testing.T) {
 		{"api_key=xyz123 password: hunter2", "api_key=" + Redacted + " password: " + Redacted},
 		{`{"client_secret": "s3cr3t"}`, `{"client_secret": ` + Redacted + `}`},
 		{"tool --token abc123 --verbose", "tool --token " + Redacted + " --verbose"},
-		{"PATH=/usr/bin ab EMPTY harmless output", "PATH=/usr/bin " + Redacted + " EMPTY harmless output"},
+		{"PATH=/usr/bin ab EMPTY harmless output", "PATH=/usr/bin ab EMPTY harmless output"},
 	} {
 		if got := r.Redact(tc.in); got != tc.out {
 			t.Errorf("Redact(%q) = %q, want %q", tc.in, got, tc.out)
@@ -36,6 +36,35 @@ func TestRedactorMasksKnownAndLabeledSecrets(t *testing.T) {
 	}
 	if got := (*Redactor)(nil).Redact("password=abc12345"); got != "password="+Redacted {
 		t.Errorf("a nil Redactor masks %q", got)
+	}
+}
+
+func TestRedactorKnowsOnlyValuesOfAtLeast8Bytes(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	creds := filepath.Join(home, ".kogen", "credentials")
+	if err := os.MkdirAll(creds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(creds, "login.json"), []byte(`{"api_key":"saved07","token":"saved008"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, in, want string
+		env            []string
+		home           string
+	}{
+		{name: "environment 7 bytes", env: []string{"A_TOKEN=abcdefg"}, in: "abcdefg", want: "abcdefg"},
+		{name: "environment 8 bytes", env: []string{"B_TOKEN=hijklmno"}, in: "hijklmno", want: Redacted},
+		{name: "saved login 7 bytes", home: home, in: "saved07", want: "saved07"},
+		{name: "saved login 8 bytes", home: home, in: "saved008", want: Redacted},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NewRedactor(tc.env, tc.home).Redact(tc.in); got != tc.want {
+				t.Errorf("Redact(%q): got %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }
 

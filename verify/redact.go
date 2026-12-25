@@ -15,10 +15,11 @@ const Redacted = "[REDACTED]"
 // Redactor masks secrets in diagnostic text before it is excerpted, bounded, shown or kept.
 //
 // It recognizes exactly these, and nothing else:
-//   - the values of the caller's nonempty environment variables whose names contain TOKEN,
-//     KEY, PASSWORD or SECRET (in any letter case) ;
-//   - the string values of Kogen's own saved logins in ~/.kogen/credentials/*.json whose field
-//     names contain token, key, secret, password, auth, bearer or credential;
+//   - the values of at least 8 bytes of the caller's environment variables whose names contain
+//     TOKEN, KEY, PASSWORD or SECRET (in any letter case);
+//   - the string values of at least 8 bytes of Kogen's own saved logins in
+//     ~/.kogen/credentials/*.json whose field names contain token, key, secret, password,
+//     auth, bearer or credential;
 //   - the value of an Authorization header or assignment, and any `Bearer <value>`;
 //   - the value of an assignment (`name=value`, `name: value`, `"name": "value"`) or a long
 //     option (`--name value`) whose name contains token, key, secret, password or passwd.
@@ -58,7 +59,7 @@ func NewRedactor(env []string, home string) *Redactor {
 	seen := map[string]bool{}
 	var known []string
 	add := func(v string) {
-		if len(v) > 0 && !seen[v] {
+		if len(v) >= 8 && !seen[v] {
 			seen[v] = true
 			known = append(known, v)
 		}
