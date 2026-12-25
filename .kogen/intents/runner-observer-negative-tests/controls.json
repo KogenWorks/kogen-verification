@@ -1,0 +1,79 @@
+{
+  "correct": {
+    "files": {
+      "verify/runnerobserver.go": "package verify\n\nimport (\n\t\"fmt\"\n\t\"regexp\"\n\t\"strconv\"\n\t\"strings\"\n)\n\n// A step that observes a test runner is checked against the runner's real output on the\n// unchanged tree. The failing step's message can show that the run passed despite the\n// observer failing, tests were invalidated without running, or an anchored regular\n// expression given as a literal -n/-i name filter made the run match nothing.\n\nvar (\n\t// minitestSummaryRe is minitest's summary line: \"N runs\" under the default reporter, \"N tests\"\n\t// under progress reporters.\n\tminitestSummaryRe = regexp.MustCompile(`\\b(\\d+) (runs|tests), (\\d+) assertions, (\\d+) failures, (\\d+) errors, (\\d+) skips\\b`)\n\t// exunitSummaryRe includes optional counts of tests that did not run.\n\texunitSummaryRe = regexp.MustCompile(`\\b(\\d+) tests?, (\\d+) failures?(?:, \\d+ (?:invalid|skipped|excluded))*\\b`)\n\t// nameFilterRe is a name filter option of a \"Run options:\" line: a double-quoted value (as\n\t// minitest quotes values with `$`, spaces and similar) or the next run of non-whitespace.\n\tnameFilterRe = regexp.MustCompile(`(?:^|\\s)(-n|-i|--name|--include)(?:\\s+|=)(?:\"([^\"]*)\"|(\\S+))`)\n\t// expectedFailureHeaderRe matches a first non-blank line stating that a negative test\n\t// expected a failure or non-zero exit.\n\texpectedFailureHeaderRe = regexp.MustCompile(`(?i)` + strings.Join([]string{\n\t\t`\\b(?:did\\s+not|didn't|does\\s+not|doesn't|failed\\s+to)\\s+fail\\b`,\n\t\t`\\bexpected\\s+(?:(?:a|an|the)\\s+)?(?:(?:test|command|run|guard|check|suite|step)\\s+)?(?:to\\s+fail\\b|failure(?:\\s*[:,]|$))`,\n\t\t`\\bexpected\\s+(?:a\\s+)?non-?zero\\s+(?:exit|status)\\b`,\n\t\t`\\bexpected\\s+(?:exit(?:\\s+(?:code|status))?|status)\\s*!==?\\s*0\\b`,\n\t\t`\\bexpected\\s+exit(?:\\s+(?:code|status))?(?:\\s*(?:={1,3}|:)\\s*|\\s+(?:(?:to\\s+be|of)\\s+)?)[1-9]\\d*\\b`,\n\t\t`\\b(?:must|should)\\s+(?:fail|have\\s+failed|exit\\s+non-?zero|not\\s+pass)\\b`,\n\t\t`\\b(?:unexpectedly\\s+passed|passed\\s+unexpectedly)\\b`,\n\t}, \"|\"))\n)\n\nfunc firstNonBlankLine(msg string) string {\n\tfor _, line := range strings.Split(msg, \"\\n\") {\n\t\tif trimmed := strings.TrimSpace(line); trimmed != \"\" {\n\t\t\treturn trimmed\n\t\t}\n\t}\n\treturn \"\"\n}\n\nfunc expectsFailureHeader(msg string) bool {\n\treturn expectedFailureHeaderRe.MatchString(firstNonBlankLine(msg))\n}\n\n// runnerObserver is the runner-observer result of a failed step's message, or \"\" when the\n// message shows neither a passing nor invalidated run, nor zero minitest runs\n// with an anchored literal name filter.\nfunc runnerObserver(msg string) string {\n\tall := minitestSummaryRe.FindAllStringSubmatch(msg, -1)\n\tif len(all) == 0 {\n\t\texunit := exunitSummaryRe.FindAllStringSubmatch(msg, -1)\n\t\tif len(exunit) == 0 {\n\t\t\treturn \"\"\n\t\t}\n\t\tm := exunit[len(exunit)-1]\n\t\ttests, _ := strconv.Atoi(m[1])\n\t\tfailures, _ := strconv.Atoi(m[2])\n\t\tif failures != 0 {\n\t\t\treturn \"\"\n\t\t}\n\t\tinvalid, skipped := 0, 0\n\t\tfor _, suffix := range strings.Split(m[0], \", \")[2:] {\n\t\t\tfields := strings.Fields(suffix)\n\t\t\tcount, _ := strconv.Atoi(fields[0])\n\t\t\tif fields[1] == \"invalid\" {\n\t\t\t\tinvalid += count\n\t\t\t} else {\n\t\t\t\tskipped += count\n\t\t\t}\n\t\t}\n\t\tif invalid > 0 {\n\t\t\treturn fmt.Sprintf(\"the test runner invalidated %d tests so they did not run: %s\", invalid, m[0])\n\t\t}\n\t\tif tests > 0 && skipped == 0 {\n\t\t\tif expectsFailureHeader(msg) {\n\t\t\t\treturn \"\"\n\t\t\t}\n\t\t\treturn \"the step failed although the test runner reported a passing run: \" + m[0]\n\t\t}\n\t\treturn \"\"\n\t}\n\tm := all[len(all)-1]\n\tn := func(i int) int { v, _ := strconv.Atoi(m[i]); return v }\n\truns, failures, errs, skips := n(1), n(4), n(5), n(6)\n\tsummary := m[0]\n\tif runs >= 1 {\n\t\tif failures+errs+skips != 0 {\n\t\t\treturn \"\"\n\t\t}\n\t\tif expectsFailureHeader(msg) {\n\t\t\treturn \"\"\n\t\t}\n\t\treturn \"the step failed although the test runner reported a passing run: \" + summary\n\t}\n\tfor _, line := range strings.Split(msg, \"\\n\") {\n\t\ti := strings.Index(line, \"Run options:\")\n\t\tif i < 0 {\n\t\t\tcontinue\n\t\t}\n\t\tfor _, f := range nameFilterRe.FindAllStringSubmatch(line[i:], -1) {\n\t\t\tvalue := f[2] + f[3]\n\t\t\tif !strings.HasPrefix(value, \"^\") && !strings.HasSuffix(value, \"$\") {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(value) >= 2 && strings.HasPrefix(value, \"/\") && strings.HasSuffix(value, \"/\") {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\treturn fmt.Sprintf(\"the name filter %s %s is a regular expression that the runner matched as a literal test name, so nothing ran: %s\", f[1], value, summary)\n\t\t}\n\t}\n\treturn \"\"\n}\n"
+    }
+  },
+  "wrong": [
+    {
+      "name": "ExUnit branch ignores expected-failure header",
+      "scenario": "Passing ExUnit summaries with expected-failure headers are exempt",
+      "step": "Then runner-observer-negative-tests: every runner-observer result is empty",
+      "files": {
+        "verify/runnerobserver.go": {
+          "patch": "--- a/verify/runnerobserver.go\n+++ b/verify/runnerobserver.go\n@@ -74,9 +74,6 @@\n \t\t\treturn fmt.Sprintf(\"the test runner invalidated %d tests so they did not run: %s\", invalid, m[0])\n \t\t}\n \t\tif tests > 0 && skipped == 0 {\n-\t\t\tif expectsFailureHeader(msg) {\n-\t\t\t\treturn \"\"\n-\t\t\t}\n \t\t\treturn \"the step failed although the test runner reported a passing run: \" + m[0]\n \t\t}\n \t\treturn \"\"\n"
+        }
+      }
+    },
+    {
+      "name": "Minitest branch ignores expected-failure header",
+      "scenario": "Passing Minitest summaries with expected-failure headers are exempt",
+      "step": "Then runner-observer-negative-tests: every runner-observer result is empty",
+      "files": {
+        "verify/runnerobserver.go": {
+          "patch": "--- a/verify/runnerobserver.go\n+++ b/verify/runnerobserver.go\n@@ -89,9 +89,6 @@\n \t\tif failures+errs+skips != 0 {\n \t\t\treturn \"\"\n \t\t}\n-\t\tif expectsFailureHeader(msg) {\n-\t\t\treturn \"\"\n-\t\t}\n \t\treturn \"the step failed although the test runner reported a passing run: \" + summary\n \t}\n \tfor _, line := range strings.Split(msg, \"\\n\") {\n"
+        }
+      }
+    },
+    {
+      "name": "Exempt wording checked against full message instead of first non-blank line",
+      "scenario": "Exempt wording only in later lines does not exempt a passing run",
+      "step": "Then runner-observer-negative-tests: every runner-observer result reports a passing run",
+      "files": {
+        "verify/runnerobserver.go": {
+          "patch": "--- a/verify/runnerobserver.go\n+++ b/verify/runnerobserver.go\n@@ -43,7 +43,7 @@\n }\n \n func expectsFailureHeader(msg string) bool {\n-\treturn expectedFailureHeaderRe.MatchString(firstNonBlankLine(msg))\n+\treturn expectedFailureHeaderRe.MatchString(msg)\n }\n \n // runnerObserver is the runner-observer result of a failed step's message, or \"\" when the\n"
+        }
+      }
+    },
+    {
+      "name": "Over-broad expected failure wording exempts expected failure count",
+      "scenario": "Broken positive observers and non-exempt wordings stay refused",
+      "step": "Then runner-observer-negative-tests: every runner-observer result reports a passing run",
+      "files": {
+        "verify/runnerobserver.go": {
+          "patch": "--- a/verify/runnerobserver.go\n+++ b/verify/runnerobserver.go\n@@ -25,7 +25,7 @@\n \t// expected a failure or non-zero exit.\n \texpectedFailureHeaderRe = regexp.MustCompile(`(?i)` + strings.Join([]string{\n \t\t`\\b(?:did\\s+not|didn't|does\\s+not|doesn't|failed\\s+to)\\s+fail\\b`,\n-\t\t`\\bexpected\\s+(?:(?:a|an|the)\\s+)?(?:(?:test|command|run|guard|check|suite|step)\\s+)?(?:to\\s+fail\\b|failure(?:\\s*[:,]|$))`,\n+\t\t`\\bexpected\\s+(?:(?:a|an|the)\\s+)?(?:(?:test|command|run|guard|check|suite|step)\\s+)?(?:to\\s+fail|failure)\\b`,\n \t\t`\\bexpected\\s+(?:a\\s+)?non-?zero\\s+(?:exit|status)\\b`,\n \t\t`\\bexpected\\s+(?:exit(?:\\s+(?:code|status))?|status)\\s*!==?\\s*0\\b`,\n \t\t`\\bexpected\\s+exit(?:\\s+(?:code|status))?(?:\\s*(?:={1,3}|:)\\s*|\\s+(?:(?:to\\s+be|of)\\s+)?)[1-9]\\d*\\b`,\n"
+        }
+      }
+    },
+    {
+      "name": "Over-broad expected status number exempts expected HTTP status",
+      "scenario": "Broken positive observers and non-exempt wordings stay refused",
+      "step": "Then runner-observer-negative-tests: every runner-observer result reports a passing run",
+      "files": {
+        "verify/runnerobserver.go": {
+          "patch": "--- a/verify/runnerobserver.go\n+++ b/verify/runnerobserver.go\n@@ -28,7 +28,7 @@\n \t\t`\\bexpected\\s+(?:(?:a|an|the)\\s+)?(?:(?:test|command|run|guard|check|suite|step)\\s+)?(?:to\\s+fail\\b|failure(?:\\s*[:,]|$))`,\n \t\t`\\bexpected\\s+(?:a\\s+)?non-?zero\\s+(?:exit|status)\\b`,\n \t\t`\\bexpected\\s+(?:exit(?:\\s+(?:code|status))?|status)\\s*!==?\\s*0\\b`,\n-\t\t`\\bexpected\\s+exit(?:\\s+(?:code|status))?(?:\\s*(?:={1,3}|:)\\s*|\\s+(?:(?:to\\s+be|of)\\s+)?)[1-9]\\d*\\b`,\n+\t\t`\\bexpected\\s+(?:exit(?:\\s+(?:code|status))?|(?:http\\s+)?status)(?:\\s*(?:={1,3}|:)\\s*|\\s+(?:(?:to\\s+be|of)\\s+)?)[1-9]\\d*\\b`,\n \t\t`\\b(?:must|should)\\s+(?:fail|have\\s+failed|exit\\s+non-?zero|not\\s+pass)\\b`,\n \t\t`\\b(?:unexpectedly\\s+passed|passed\\s+unexpectedly)\\b`,\n \t}, \"|\"))\n"
+        }
+      }
+    },
+    {
+      "name": "Invalidated ExUnit run exempted by expected-failure header",
+      "scenario": "Invalidated ExUnit runs and zero-run anchored Minitest filters are never exempt",
+      "step": "Then runner-observer-negative-tests: the runner-observer result for message 1 reports \"invalidated 3 tests\"",
+      "files": {
+        "verify/runnerobserver.go": {
+          "patch": "--- a/verify/runnerobserver.go\n+++ b/verify/runnerobserver.go\n@@ -70,6 +70,9 @@\n \t\t\t}\n \t\t}\n \t\tif invalid > 0 {\n+\t\t\tif expectsFailureHeader(msg) {\n+\t\t\t\treturn \"\"\n+\t\t\t}\n \t\t\treturn fmt.Sprintf(\"the test runner invalidated %d tests so they did not run: %s\", invalid, m[0])\n \t\t}\n \t\tif tests > 0 && skipped == 0 {\n"
+        }
+      }
+    },
+    {
+      "name": "Anchored literal Minitest name filter exempted by expected-failure header",
+      "scenario": "Invalidated ExUnit runs and zero-run anchored Minitest filters are never exempt",
+      "step": "And runner-observer-negative-tests: the runner-observer result for message 2 reports \"matched as a literal test name\"",
+      "files": {
+        "verify/runnerobserver.go": {
+          "patch": "--- a/verify/runnerobserver.go\n+++ b/verify/runnerobserver.go\n@@ -93,6 +93,9 @@\n \t\t}\n \t\treturn \"the step failed although the test runner reported a passing run: \" + summary\n \t}\n+\tif expectsFailureHeader(msg) {\n+\t\treturn \"\"\n+\t}\n \tfor _, line := range strings.Split(msg, \"\\n\") {\n \t\ti := strings.Index(line, \"Run options:\")\n \t\tif i < 0 {\n"
+        }
+      }
+    }
+  ]
+}

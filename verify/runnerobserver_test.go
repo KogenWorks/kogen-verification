@@ -45,3 +45,77 @@ func TestRunnerObserver(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerObserverNegativeTestsExemptAndBrokenPositiveRefused(t *testing.T) {
+	t.Parallel()
+	const (
+		exunitPass   = "9 tests, 0 failures"
+		minitestPass = "3 runs, 5 assertions, 0 failures, 0 errors, 0 skips"
+		minitestTest = "2 tests, 4 assertions, 0 failures, 0 errors, 0 skips"
+		minitestZero = "0 runs, 0 assertions, 0 failures, 0 errors, 0 skips"
+		passed       = "the step failed although the test runner reported a passing run: "
+		literal      = "is a regular expression that the runner matched as a literal test name, so nothing ran: "
+	)
+	for _, tc := range []struct{ name, msg, want string }{
+		// Exempt ExUnit wordings
+		{"ExUnit did not fail", "AssertionError: guard did not fail\nFinished in 0.1 seconds\n" + exunitPass + "\n", ""},
+		{"ExUnit doesn't fail", "AssertionError: check doesn't fail\n" + exunitPass + "\n", ""},
+		{"ExUnit failed to fail uppercase", "command FAILED TO FAIL\n" + exunitPass + "\n", ""},
+		{"ExUnit leading blank lines expected a test to fail", "\n\nExpected a test to fail\nFinished in 0.1 seconds\n" + exunitPass + "\n", ""},
+		{"ExUnit expected guard failure comma", "expected guard failure, got exit 0\n" + exunitPass + "\n", ""},
+		{"ExUnit expected failure colon", "expected failure:\n" + exunitPass + "\n", ""},
+		{"ExUnit expected failure eol", "Expected failure\n" + exunitPass + "\n", ""},
+		{"ExUnit expected non-zero exit", "Expected non-zero exit\n" + exunitPass + "\n", ""},
+		{"ExUnit expected a nonzero exit", "Expected a nonzero exit\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit code != 0", "Expected exit code != 0\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit != 0 without spaces", "Expected exit!=0\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit code !== 0 without spaces", "Expected exit code!==0\n" + exunitPass + "\n", ""},
+		{"ExUnit expected status !== 0", "Expected status !== 0\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit status 1", "Expected exit status 1\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit code colon 1", "Expected exit code: 1\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit code equals 1", "Expected exit code = 1\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit code tight equals 2", "Expected exit code=2\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit status colon 2", "Expected exit status: 2\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit status strict equals 2", "Expected exit status === 2\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit to be 1", "Expected exit to be 1\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit of 1", "Expected exit of 1\n" + exunitPass + "\n", ""},
+		{"ExUnit expected exit code 0 stays refused", "Expected exit code 0\n" + exunitPass + "\n", passed + exunitPass},
+		{"ExUnit expected exit code colon 0 stays refused", "Expected exit code: 0\n" + exunitPass + "\n", passed + exunitPass},
+		{"ExUnit must fail", "Suite must fail\n" + exunitPass + "\n", ""},
+		{"ExUnit should have failed", "Check should have failed\n" + exunitPass + "\n", ""},
+		{"ExUnit should exit non-zero", "Command should exit non-zero\n" + exunitPass + "\n", ""},
+		{"ExUnit should exit nonzero", "Command should exit nonzero\n" + exunitPass + "\n", ""},
+		{"ExUnit must not pass", "Guard must not pass\n" + exunitPass + "\n", ""},
+		{"ExUnit unexpectedly passed", "Test unexpectedly passed\n" + exunitPass + "\n", ""},
+		{"ExUnit passed unexpectedly", "Guard passed unexpectedly\n" + exunitPass + "\n", ""},
+		// Exempt Minitest wordings
+		{"Minitest didn't fail", "AssertionError: guard didn't fail\nRun options: --seed 1\n" + minitestPass + "\n", ""},
+		{"Minitest does not fail", "test does not fail\n" + minitestPass + "\n", ""},
+		{"Minitest expected command to fail", "Expected command to fail\n" + minitestTest + "\n", ""},
+		{"Minitest expected non-zero status", "expected non-zero status\n" + minitestPass + "\n", ""},
+		{"Minitest expected exit != 0", "expected exit != 0\n" + minitestPass + "\n", ""},
+		{"Minitest expected exit code 2", "expected exit code 2\n" + minitestPass + "\n", ""},
+		{"Minitest should not pass", "test should not pass\n" + minitestPass + "\n", ""},
+		{"Minitest suite passed unexpectedly", "suite passed unexpectedly\n" + minitestPass + "\n", ""},
+		// Refused broken positive observers and non-exempt wordings
+		{"ExUnit broken positive", "Required test; exit 0\nFinished in 0.1 seconds\n" + exunitPass + "\n", passed + exunitPass},
+		{"ExUnit expected failure count", "Expected failure count 2, got 0\n" + exunitPass + "\n", passed + exunitPass},
+		{"Minitest expected non-zero number of tests", "Expected non-zero number of tests\n" + minitestPass + "\n", passed + minitestPass},
+		{"ExUnit expected HTTP status 200", "Expected HTTP status 200\n" + exunitPass + "\n", passed + exunitPass},
+		{"Minitest expected status 404", "Expected status 404\n" + minitestPass + "\n", passed + minitestPass},
+		{"ExUnit expected failing test should now pass", "Expected failing test should now pass\n" + exunitPass + "\n", passed + exunitPass},
+		{"Minitest bare strict unequal to zero", "AssertionError: 0 !== 0\n" + minitestPass + "\n", passed + minitestPass},
+		// Exempt wording only in later lines
+		{"ExUnit exempt wording only in later line", "Required test; exit 0\nAssertionError: guard did not fail\nFinished in 0.1 seconds\n" + exunitPass + "\n", passed + exunitPass},
+		{"Minitest exempt wording only in later line", "Output mismatch\nExpected non-zero exit\n" + minitestPass + "\n", passed + minitestPass},
+		// Never exempt: invalidated ExUnit and zero-run anchored Minitest name filter
+		{"ExUnit invalidated never exempt", "Expected test to fail\nFinished in 0.1 seconds\n5 tests, 0 failures, 3 invalid\n", "the test runner invalidated 3 tests so they did not run: 5 tests, 0 failures, 3 invalid"},
+		{"Minitest anchored filter never exempt", "Expected non-zero exit\nRun options: -n \"^test_a$\" --seed 4242\n" + minitestZero + "\n", "the name filter -n ^test_a$ " + literal + minitestZero},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runnerObserver(tc.msg); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
