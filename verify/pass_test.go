@@ -225,6 +225,15 @@ func TestPassChecksLineAndResults(t *testing.T) {
 	p.Model = ModelNone
 	eq(t, "checks line none", p.ChecksLine(), "acceptance 2/2, model not applicable, lint passed, test passed")
 	eq(t, "results none", p.Results(), "acceptance: passed (2 scenarios)\nmodel: not applicable\ncheck lint: passed\ncheck test: passed")
+	scenarioless := Pass{
+		Acceptance:   &Acceptance{Scenarios: []ScenarioResult{}},
+		Model:        ModelNone,
+		Checks:       []CommandResult{{Name: "tests"}},
+		Scenarioless: true,
+	}
+	eq(t, "scenarioless checks line", scenarioless.ChecksLine(), "model not applicable, tests passed")
+	empty := Pass{Acceptance: &Acceptance{Scenarios: []ScenarioResult{}}, Model: ModelNone}
+	eq(t, "empty acceptance checks line", empty.ChecksLine(), "acceptance 0/0, model not applicable")
 }
 
 func TestPassValidIsTheShapeAResumedRecordMustHave(t *testing.T) {

@@ -88,6 +88,7 @@ type Pass struct {
 	Moved                    []string
 	Failing                  []string
 	SpecUpdate               *SpecUpdate
+	Scenarioless             bool
 }
 
 type passJSON struct {
@@ -112,6 +113,7 @@ type passJSON struct {
 	Moved                    []string                  `json:"moved"`
 	Failing                  []string                  `json:"failing"`
 	SpecUpdate               *SpecUpdate               `json:"spec_update,omitempty"`
+	Scenarioless             bool                      `json:"scenarioless,omitempty"`
 }
 
 func nonNil[T any](s []T) []T {
@@ -124,7 +126,7 @@ func nonNil[T any](s []T) []T {
 // MarshalJSON writes the record Kogen keeps for a pass.
 func (p Pass) MarshalJSON() ([]byte, error) {
 	j := passJSON{N: p.N, Clean: p.Clean, Green: p.Green, Tree: p.Tree, Checks: nonNil(p.Checks),
-		Speculative: p.Speculative, Cancelled: p.Cancelled, Moved: nonNil(p.Moved), Failing: nonNil(p.Failing), MaintainedModels: p.MaintainedModels, MaintainedFeatures: p.MaintainedFeatures}
+		Speculative: p.Speculative, Cancelled: p.Cancelled, Moved: nonNil(p.Moved), Failing: nonNil(p.Failing), MaintainedModels: p.MaintainedModels, MaintainedFeatures: p.MaintainedFeatures, Scenarioless: p.Scenarioless}
 	if p.SpecUpdate != nil {
 		u := *p.SpecUpdate
 		u.ImplementationChanged, u.SpecsChanged, u.SpecsUnchanged = nonNil(u.ImplementationChanged), nonNil(u.SpecsChanged), nonNil(u.SpecsUnchanged)
@@ -202,12 +204,13 @@ func (p *Pass) UnmarshalJSON(data []byte) error {
 		Moved                    []string                  `json:"moved"`
 		Failing                  []string                  `json:"failing"`
 		SpecUpdate               *SpecUpdate               `json:"spec_update"`
+		Scenarioless             bool                      `json:"scenarioless"`
 	}
 	if err := json.Unmarshal(data, &j); err != nil {
 		return err
 	}
 	*p = Pass{dependencyReordered: j.DependencyReordered, ExecutionOrder: j.ExecutionOrder, PulledForward: j.PulledForward, N: j.N, Clean: j.Clean, Green: j.Green, Tree: j.Tree, Setup: j.Setup, Checks: j.Checks,
-		Speculative: j.Speculative, Cancelled: j.Cancelled, NotRun: j.NotRun, Moved: j.Moved, Failing: j.Failing, MaintainedModels: j.MaintainedModels, MaintainedFeatures: j.MaintainedFeatures, SpecUpdate: j.SpecUpdate}
+		Speculative: j.Speculative, Cancelled: j.Cancelled, NotRun: j.NotRun, Moved: j.Moved, Failing: j.Failing, MaintainedModels: j.MaintainedModels, MaintainedFeatures: j.MaintainedFeatures, SpecUpdate: j.SpecUpdate, Scenarioless: j.Scenarioless}
 	p.UncoveredAcceptance, p.UncoveredAcceptanceCount = j.UncoveredAcceptance, j.UncoveredAcceptanceCount
 	if len(j.Acceptance) > 0 && string(j.Acceptance) != `"not_run"` && string(j.Acceptance) != "null" {
 		var a Acceptance
@@ -415,7 +418,11 @@ func (p Pass) ChecksLine() string {
 	if p.Acceptance != nil {
 		passed, total = p.Acceptance.Passed, len(p.Acceptance.Scenarios)
 	}
-	parts := []string{fmt.Sprintf("acceptance %d/%d", passed, total), model}
+	var parts []string
+	if !p.Scenarioless {
+		parts = append(parts, fmt.Sprintf("acceptance %d/%d", passed, total))
+	}
+	parts = append(parts, model)
 	for _, c := range p.Checks {
 		parts = append(parts, c.Name+" passed")
 	}

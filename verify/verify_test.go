@@ -735,3 +735,55 @@ func TestPassCheckReadsTheBaseRevisionThroughTheMergeBase(t *testing.T) {
 	}
 	eq(t, "base lock read in the scratch copy", string(got), "base\n")
 }
+
+func TestScenariolessPassRunsNoAcceptanceAndStillRunsChecks(t *testing.T) {
+	t.Parallel()
+	p := newProj(t)
+	p.Config.Acceptance.Run = appendTo(p.trace("acceptance"), "ran")
+	p.Config.Checks = []project.Check{{Name: "tidy", Run: "true"}}
+	in := p.input(1)
+	in.Scenarioless = true
+	s, _ := p.session()
+	pass, err := Verify(context.Background(), s, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pass.Green || !pass.Complete(p.Config, []project.Scenario{}, nil) {
+		t.Fatalf("scenario-less pass: %+v", pass)
+	}
+	if ran := p.ran("acceptance"); len(ran) != 0 {
+		t.Fatalf("acceptance ran: %v", ran)
+	}
+}
+
+func TestScenariolessPassWithAcceptanceSuiteDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	p := newProj(t)
+	p.write("suite/demo.feature", "Feature: Demo\n")
+	p.Config.Checks = []project.Check{{Name: "tidy", Run: "true"}}
+	in := p.input(1)
+	in.Scenarioless = true
+	in.AcceptanceSuite = &AcceptanceSuite{Location: "suite/", RequireFullCoverage: true}
+	s, _ := p.session()
+	pass, err := Verify(context.Background(), s, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pass.Green || pass.UncoveredAcceptanceCount != nil {
+		t.Fatalf("scenarioless pass with acceptance suite: %+v", pass)
+	}
+}
+
+func TestOnlyAScenariolessInputSkipsAcceptance(t *testing.T) {
+	t.Parallel()
+	p := newProj(t)
+	p.Config.Acceptance.Run = appendTo(p.trace("acceptance"), "ran")
+	s, _ := p.session()
+	pass, err := Verify(context.Background(), s, p.input(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ran := p.ran("acceptance"); len(ran) == 0 || pass.Scenarioless || !strings.HasPrefix(pass.ChecksLine(), "acceptance ") {
+		t.Fatalf("acceptance ran %v, checks line %q", ran, pass.ChecksLine())
+	}
+}

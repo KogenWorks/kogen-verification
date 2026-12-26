@@ -37,7 +37,8 @@ type Input struct {
 	// Stage, when set, makes the pass a scoped stage gate: the setup commands, then only the
 	// stage's checks (named stage-<id>-<n>). Acceptance, models, maintained features and the project's checks
 	// are not part of it, so such a pass is never whole-Intent proof.
-	Stage *Stage
+	Stage        *Stage
+	Scenarioless bool
 	// MaintainedSpecs names the maintained specifications and the implementation they
 	// describe; the pass then records which of them the candidate changed. Scoped stage
 	// passes ignore it.
@@ -232,7 +233,9 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			items = append(items, item{name: fmt.Sprintf("stage-%s-%d", in.Stage.ID, i+1), kind: "check", command: cmd})
 		}
 	} else {
-		items = append(items, item{name: "acceptance", kind: "acceptance"})
+		if !in.Scenarioless {
+			items = append(items, item{name: "acceptance", kind: "acceptance"})
+		}
 		if model != nil {
 			items = append(items, item{name: "model", kind: "model"})
 		}
@@ -289,6 +292,10 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 	if model == nil {
 		p.Model = ModelNone
 	}
+	if in.Scenarioless && in.Stage == nil {
+		p.Scenarioless = true
+		p.Acceptance = &Acceptance{Scenarios: []ScenarioResult{}, Problems: []string{}, BindingProblems: []string{}}
+	}
 	var specs *MaintainedSpecs
 	if in.Stage == nil && in.MaintainedSpecs.declared() {
 		specs = in.MaintainedSpecs
@@ -317,7 +324,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			}
 			p.SpecUpdate = classifySpecUpdate(changed, specs)
 		}
-		if in.AcceptanceSuite != nil {
+		if in.AcceptanceSuite != nil && !in.Scenarioless {
 			files, err := suiteFiles(scratch, in.AcceptanceSuite.Location)
 			if err != nil {
 				return nil, false, tr.fail(causeOther, err)
@@ -356,7 +363,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 						if !result.neverStarted && !result.cancelled {
 							tr.completed = append(tr.completed, items[index+offset].name)
 						}
-						if in.AcceptanceSuite != nil && !result.neverStarted {
+						if in.AcceptanceSuite != nil && !in.Scenarioless && !result.neverStarted {
 							checkCoverage(scratch, items[index+offset].report, executed)
 						}
 						if !red {
@@ -439,7 +446,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 					p.Setup = append(p.Setup, r)
 				} else {
 					p.Checks = append(p.Checks, r)
-					if in.AcceptanceSuite != nil {
+					if in.AcceptanceSuite != nil && !in.Scenarioless {
 						checkCoverage(scratch, it.report, executed)
 					}
 				}
@@ -449,7 +456,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			checksEnd = time.Now()
 			tr.item, tr.itemStart = "", time.Time{}
 		}
-		if in.AcceptanceSuite != nil {
+		if in.AcceptanceSuite != nil && !in.Scenarioless {
 			uncovered := []string{}
 			for _, path := range p.UncoveredAcceptance {
 				if !executed[path] {
