@@ -1,0 +1,25 @@
+{
+  "deferred": "The 9 files added under spec/ by lab/living-spec total 129,039 bytes, exceeding Shape's 8-file and 65,536-byte limit for a correct implementation, and .kogen/project.yaml is updated via protected-changes.json.",
+  "unproven": [
+    {
+      "scenario": "Executable living spec script runs all 21 scenarios",
+      "needs": ".kogen/project.yaml"
+    },
+    {
+      "scenario": "Living spec README explains why no separate Quint model runs",
+      "needs": ".kogen/project.yaml"
+    },
+    {
+      "scenario": "Living spec prose topic files exist",
+      "needs": ".kogen/project.yaml"
+    },
+    {
+      "scenario": "Native Go spec runner is formatted and passes go vet",
+      "needs": ".kogen/project.yaml"
+    },
+    {
+      "scenario": "Project configuration registers the spec check",
+      "needs": ".kogen/project.yaml"
+    }
+  ]
+}
