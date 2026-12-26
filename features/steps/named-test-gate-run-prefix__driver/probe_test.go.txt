@@ -1,0 +1,63 @@
+package verify
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestNamedSelectorProbe gives missingNamedTests one failed step per case. Its failure
+// messages name only the case number: a gate that reads a failed step's output must not
+// find a selector, a fixture test name or the feedback block in them.
+func TestNamedSelectorProbe(t *testing.T) {
+	ran := func(name string) string {
+		return "=== RUN   " + name + "\n--- PASS: " + name + " (0.00s)\n"
+	}
+	skipped := func(name string) string {
+		return "=== RUN   " + name + "\n--- SKIP: " + name + " (0.00s)\n"
+	}
+	command := func(selector string) string {
+		return "go test ./orchard -v -run '" + selector + "'\n"
+	}
+	const absent = "TestPear: did not run (no run of it in the go test output)"
+	const figAbsent = "TestFig: did not run (no run of it in the go test output)"
+	for _, tc := range []struct {
+		number          int
+		argument, shown string
+		lines           []string
+		unwritten       []string
+	}{
+		{number: 1, shown: command("TestPear") + ran("TestPearTree")},
+		{number: 2, shown: command("^TestPear$") + ran("TestPearTree"),
+			lines: []string{absent}, unwritten: []string{absent}},
+		{number: 3, shown: command("^(TestPear|TestPlum)$") + ran("TestPearTree") + ran("TestPlum"),
+			lines: []string{absent}, unwritten: []string{absent}},
+		{number: 4, shown: command("TestFig|TestPear") + ran("TestPearTree"),
+			lines: []string{figAbsent}, unwritten: []string{figAbsent}},
+		{number: 5, argument: "TestPear", shown: ran("TestPearTree"),
+			lines: []string{absent}, unwritten: []string{absent}},
+		{number: 5, argument: "TestPear", shown: command("TestPear") + ran("TestPearTree"),
+			lines: []string{absent}, unwritten: []string{absent}},
+		{number: 6, shown: command("TestPear") + skipped("TestPearTree"),
+			lines: []string{"TestPear: skipped"}},
+	} {
+		var args []any
+		if tc.argument != "" {
+			args = append(args, jmap{"group": jmap{"value": `"` + tc.argument + `"`}})
+		}
+		step := jmap{"testSteps": []any{jmap{"id": "s", "stepMatchArgumentsLists": []any{jmap{"stepMatchArguments": args}}}}}
+		block, unwritten := missingNamedTests(step, []stepResult{{step: "s", result: jmap{"status": "FAILED", "message": tc.shown}}}, nil)
+		want := ""
+		if tc.lines != nil {
+			want = "\nrequired tests that did not run (from the step's arguments and the acceptance output):\n  " +
+				strings.Join(tc.lines, "\n  ")
+		}
+		got, _, _ := strings.Cut(block, "\nacceptance ran them in: ")
+		if got != want {
+			t.Errorf("case %d: wrong feedback block", tc.number)
+		}
+		if !slices.Equal(unwritten, tc.unwritten) {
+			t.Errorf("case %d: wrong unwritten lines", tc.number)
+		}
+	}
+}

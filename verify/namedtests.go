@@ -14,6 +14,8 @@ import (
 // ids, the command or package the acceptance ran them in and the step definition, derived
 // from the step's arguments and the run's own output rather than the assertion's wording. A
 // `-run` flag in a failure that shows no Go test output is only quoted text and requires nothing.
+// An id from a step argument is exact; an id from a `-run` selector is matched as Go matches its
+// alternative: unanchored on top-level test names unless `^` or `$` say otherwise.
 
 // stepDefinition is where a step definition is declared, as the report gives it.
 type stepDefinition struct {
@@ -31,6 +33,8 @@ var (
 	// and the package. It is output of a test run but not a test row.
 	packageRowRe  = regexp.MustCompile(`(?m)^(?:ok|FAIL) *\t\S`)
 	selectorPunct = strings.NewReplacer("^", "", "$", "", "(", "", ")", "")
+	// groupRe is an innermost group of a selector with the anchors around it.
+	groupRe = regexp.MustCompile(`(\^?)\(([^()]*)\)(\$?)`)
 )
 
 const maxNamedReason = 16
@@ -42,14 +46,16 @@ func num(v any) float64 {
 
 // goRows is what a `go test` run's output, as embedded in a failure message, shows.
 type goRows struct {
-	runs, skips map[string]int
+	runs, skips map[string]int  // verbose rows count a subtest under its top-level test
+	skipped     map[string]bool // tests that were skipped themselves, not only a subtest
+	finished    map[string]bool // tests with a pass or fail row of their own
 	packages    []string
 	noTests     bool
 	seen        bool // any recognized Go test row
 }
 
 func parseGoRows(msg string) goRows {
-	g := goRows{runs: map[string]int{}, skips: map[string]int{}}
+	g := goRows{runs: map[string]int{}, skips: map[string]int{}, skipped: map[string]bool{}, finished: map[string]bool{}}
 	for _, line := range strings.Split(msg, "\n") {
 		g.noTests = g.noTests || strings.Contains(line, "no tests to run")
 		if m := verboseRowRe.FindStringSubmatch(line); m != nil {
@@ -60,8 +66,10 @@ func parseGoRows(msg string) goRows {
 				g.runs[id]++
 			case m[2] == "SKIP":
 				g.skips[id]++
-			case g.runs[id] == 0:
-				g.runs[id] = 1
+				g.skipped[m[3]] = true
+			default:
+				g.finished[m[3]] = true
+				g.runs[id] = max(g.runs[id], 1)
 			}
 		}
 		// Helpers may print selected outcomes as a JSON array after a label,
@@ -95,15 +103,45 @@ func parseGoRows(msg string) goRows {
 			case row.Action == "run":
 				g.runs[row.Test]++
 			case row.Action == "pass" || row.Action == "fail":
-				if g.runs[row.Test] == 0 {
-					g.runs[row.Test] = 1
-				}
+				g.finished[row.Test] = true
+				g.runs[row.Test] = max(g.runs[row.Test], 1)
 			case row.Action == "skip":
 				g.skips[row.Test]++
+				g.skipped[row.Test] = true
 			}
 		}
 	}
 	return g
+}
+
+// matching reports how the top-level tests that match any of the patterns went: ran when one
+// of them was not skipped, or also passed or failed (the same name in another package or
+// run), else skipped when there was one.
+func (g goRows) matching(patterns []*regexp.Regexp) (ran, skipped bool) {
+	for _, rows := range []map[string]int{g.runs, g.skips} {
+		for test := range rows {
+			if strings.Contains(test, "/") || !slices.ContainsFunc(patterns, func(p *regexp.Regexp) bool { return p.MatchString(test) }) {
+				continue
+			}
+			if !g.skipped[test] || g.finished[test] {
+				return true, false
+			}
+			skipped = true
+		}
+	}
+	return false, skipped
+}
+
+// expandGroups removes the groups of a `-run` selector, giving the anchors around a group to
+// each of its alternatives: "^(TestA|TestB)$" becomes "^TestA$|^TestB$".
+func expandGroups(sel string) string {
+	for groupRe.MatchString(sel) {
+		sel = groupRe.ReplaceAllStringFunc(sel, func(group string) string {
+			m := groupRe.FindStringSubmatch(group)
+			return m[1] + strings.ReplaceAll(m[2], "|", m[3]+"|"+m[1]) + m[3]
+		})
+	}
+	return sel
 }
 
 // failureMessage is the failure message of the worst step result: its message, else its
@@ -156,12 +194,23 @@ func missingNamedTests(tc jmap, results []stepResult, defs map[string]stepDefini
 		}
 	}
 	rows := parseGoRows(msg)
+	exact := slices.Clone(ids)
+	selected := map[string][]*regexp.Regexp{}
 	if rows.seen || rows.noTests || packageRowRe.MatchString(msg) {
 		for _, m := range runSelectorRe.FindAllStringSubmatch(msg, -1) {
-			for _, sel := range strings.Split(selectorPunct.Replace(m[1]+m[2]+m[3]), "|") {
-				id, _, _ := strings.Cut(sel, "/")
-				if testIDRe.MatchString(id) && !slices.Contains(ids, id) {
+			for _, alt := range strings.Split(expandGroups(m[1]+m[2]+m[3]), "|") {
+				alt, _, _ = strings.Cut(alt, "/")
+				id := selectorPunct.Replace(alt)
+				if !testIDRe.MatchString(id) {
+					continue
+				}
+				if !slices.Contains(ids, id) {
 					ids = append(ids, id)
+				}
+				// A ")" left after expandGroups closes the text around the selector, as in
+				// "(go test -run TestA)". An alternative that Go cannot compile selects no test.
+				if p, err := regexp.Compile(strings.TrimRight(alt, ")")); err == nil {
+					selected[id] = append(selected[id], p)
 				}
 			}
 		}
@@ -174,10 +223,14 @@ func missingNamedTests(tc jmap, results []stepResult, defs map[string]stepDefini
 	}
 	var lines []string
 	for _, id := range ids {
+		didRun, skipped := rows.runs[id] > 0, rows.skips[id] > 0
+		if !slices.Contains(exact, id) {
+			didRun, skipped = rows.matching(selected[id])
+		}
 		switch {
-		case rows.skips[id] > 0:
+		case skipped:
 			lines = append(lines, id+": skipped")
-		case rows.runs[id] > 0:
+		case didRun:
 		case rows.noTests:
 			lines = append(lines, id+": did not run (no tests to run)")
 		case rows.seen:

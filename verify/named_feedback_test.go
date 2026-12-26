@@ -277,3 +277,72 @@ func TestNamedFeedbackRunFlags(t *testing.T) {
 		})
 	}
 }
+
+// A name from a -run selector is matched as Go matches it; a step argument name stays exact.
+func TestNamedFeedbackSelectorMatching(t *testing.T) {
+	t.Parallel()
+	const pearAbsent = "TestPear: did not run (no run of it in the go test output)"
+	const pearSkipped = "TestPear: skipped"
+	row := func(outcome, name string) string {
+		return "=== RUN   " + name + "\n--- " + outcome + ": " + name + " (0.00s)\n"
+	}
+	command := func(selector string) string { return "go test -v ./orchard -run '" + selector + "'\n" }
+	for _, tc := range []struct {
+		name, argument, message string
+		lines                   []string
+	}{
+		{name: "unanchored prefix", message: command("TestPear") + row("PASS", "TestPearTree")},
+		{name: "unanchored inside", message: command("TestPear") + row("FAIL", "ExampleTestPear")},
+		{name: "start anchor", message: command("^TestPear") + row("PASS", "FuzzTestPear"), lines: []string{pearAbsent}},
+		{name: "start anchor allows a suffix", message: command("^TestPear") + row("PASS", "TestPearTree")},
+		{name: "end anchor", message: command("TestPear$") + row("PASS", "TestPearTree"), lines: []string{pearAbsent}},
+		{name: "anchors around a group", message: command("^(TestPear|TestPlum)$") + row("PASS", "TestPearTree") + row("PASS", "TestPlum"),
+			lines: []string{pearAbsent}},
+		{name: "anchors around nested groups", message: command("^((TestFig|TestPear)|TestPlum)$") + row("PASS", "TestPearTree") + row("PASS", "TestPlum") + row("PASS", "TestFig"),
+			lines: []string{pearAbsent}},
+		{name: "anchors around a group before a subtest", message: command("^(TestPear|TestPlum)$/ripe") + row("PASS", "TestPearTree") + row("PASS", "TestPlum"),
+			lines: []string{pearAbsent}},
+		{name: "subtest name", message: command("TestPear") + `{"Action":"pass","Package":"example.com/farm","Test":"TestFig/TestPear"}`,
+			lines: []string{pearAbsent}},
+		{name: "any selector of a repeated name", message: command("^TestPear$") + command("TestPear") + row("PASS", "TestPearTree")},
+		{name: "step argument", argument: "TestPear", message: command("TestPear") + row("PASS", "TestPearTree"), lines: []string{pearAbsent}},
+		{name: "only skipped tests match", message: command("TestPear") + row("SKIP", "TestPearTree"), lines: []string{pearSkipped}},
+		{name: "one matching test is not skipped", message: command("TestPear") + row("SKIP", "TestPear") + row("PASS", "TestPearTree")},
+		{name: "same name skipped in another package", message: command("TestPear") + row("PASS", "TestPear") + row("SKIP", "TestPear")},
+		{name: "same name skipped in another JSON package", message: command("TestPear") +
+			`{"Action":"skip","Package":"example.com/farm","Test":"TestPear"}` + "\n" + `{"Action":"pass","Package":"example.com/barn","Test":"TestPear"}`},
+		{name: "parenthesis around the command", message: "(go test -run TestPear)\n" + row("PASS", "TestPearTree")},
+		{name: "parenthesis around an anchored command", message: "(go test -run ^TestPear$)\n" + row("PASS", "TestPearTree"),
+			lines: []string{pearAbsent}},
+		{name: "skipped subtest of a matching test", message: command("TestPear") + "=== RUN   TestPearTree\n=== RUN   TestPearTree/ripe\n" +
+			"--- PASS: TestPearTree (0.00s)\n    --- SKIP: TestPearTree/ripe (0.00s)"},
+		{name: "skipped JSON event", message: command("TestPear") + `{"Action":"skip","Package":"example.com/farm","Test":"TestPearTree"}`,
+			lines: []string{pearSkipped}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var args []any
+			if tc.argument != "" {
+				args = []any{jmap{"group": jmap{"value": `"` + tc.argument + `"`}}}
+			}
+			testCase := jmap{"testSteps": []any{jmap{"id": "s", "stepMatchArgumentsLists": []any{jmap{"stepMatchArguments": args}}}}}
+			block, unwritten := missingNamedTests(testCase, []stepResult{{step: "s", result: jmap{"status": "FAILED", "message": tc.message}}}, nil)
+			want := ""
+			if tc.lines != nil {
+				want = "\nrequired tests that did not run (from the step's arguments and the acceptance output):\n  " + strings.Join(tc.lines, "\n  ")
+			}
+			if got, _, _ := strings.Cut(block, "\nacceptance ran them in: "); got != want {
+				t.Errorf("got block %q, want %q", got, want)
+			}
+			var wantUnwritten []string
+			for _, l := range tc.lines {
+				if l == pearAbsent {
+					wantUnwritten = append(wantUnwritten, l)
+				}
+			}
+			if !slices.Equal(unwritten, wantUnwritten) {
+				t.Errorf("got unwritten %q, want %q", unwritten, wantUnwritten)
+			}
+		})
+	}
+}
