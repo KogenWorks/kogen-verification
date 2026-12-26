@@ -38,6 +38,10 @@ type Input struct {
 	// stage's checks (named stage-<id>-<n>). Acceptance, models, maintained features and the project's checks
 	// are not part of it, so such a pass is never whole-Intent proof.
 	Stage *Stage
+	// Scenarioless, when set on a whole pass (Stage == nil), skips the Intent acceptance
+	// command and AcceptanceSuite coverage, recording acceptance as passed with zero
+	// scenarios and setting Pass.Scenarioless.
+	Scenarioless bool
 	// MaintainedSpecs names the maintained specifications and the implementation they
 	// describe; the pass then records which of them the candidate changed. Scoped stage
 	// passes ignore it.
@@ -222,6 +226,11 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 		report = filepath.Join(dir, "acceptance.ndjson")
 	}
 	model := in.model()
+	scenarioless := in.Stage == nil && in.Scenarioless
+	suite := in.AcceptanceSuite
+	if scenarioless {
+		suite = nil
+	}
 
 	var items []item
 	for i, cmd := range in.Config.Setup {
@@ -232,7 +241,9 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			items = append(items, item{name: fmt.Sprintf("stage-%s-%d", in.Stage.ID, i+1), kind: "check", command: cmd})
 		}
 	} else {
-		items = append(items, item{name: "acceptance", kind: "acceptance"})
+		if !scenarioless {
+			items = append(items, item{name: "acceptance", kind: "acceptance"})
+		}
 		if model != nil {
 			items = append(items, item{name: "model", kind: "model"})
 		}
@@ -275,6 +286,17 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 	}
 	executed := map[string]bool{}
 	p := Pass{N: in.N, Tree: before, Clean: true, Model: ModelNotRun, NotRun: []string{}, Setup: []CommandResult{}, Checks: []CommandResult{}, dependencyReordered: len(in.Dependencies) > 0}
+	if scenarioless {
+		p.Scenarioless = true
+		p.Acceptance = &Acceptance{
+			Status:          0,
+			Passed:          0,
+			Failed:          0,
+			Scenarios:       []ScenarioResult{},
+			Problems:        []string{},
+			BindingProblems: []string{},
+		}
+	}
 	if effective {
 		p.PulledForward = nonNil(pulled)
 	}
@@ -317,8 +339,8 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			}
 			p.SpecUpdate = classifySpecUpdate(changed, specs)
 		}
-		if in.AcceptanceSuite != nil {
-			files, err := suiteFiles(scratch, in.AcceptanceSuite.Location)
+		if suite != nil {
+			files, err := suiteFiles(scratch, suite.Location)
 			if err != nil {
 				return nil, false, tr.fail(causeOther, err)
 			}
@@ -356,7 +378,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 						if !result.neverStarted && !result.cancelled {
 							tr.completed = append(tr.completed, items[index+offset].name)
 						}
-						if in.AcceptanceSuite != nil && !result.neverStarted {
+						if suite != nil && !result.neverStarted {
 							checkCoverage(scratch, items[index+offset].report, executed)
 						}
 						if !red {
@@ -385,7 +407,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				if err != nil {
 					return nil, false, tr.fail(causeRunner, err)
 				}
-				if in.AcceptanceSuite != nil {
+				if suite != nil {
 					acceptanceCoverage(scratch, report, executed)
 				}
 				p.Acceptance = &a
@@ -400,7 +422,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				if err != nil {
 					return nil, false, tr.fail(causeRunner, err)
 				}
-				if in.AcceptanceSuite != nil {
+				if suite != nil {
 					acceptanceCoverage(scratch, featureReport, executed)
 				}
 				p.MaintainedFeatures[featureIndex].Result = &a
@@ -439,7 +461,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 					p.Setup = append(p.Setup, r)
 				} else {
 					p.Checks = append(p.Checks, r)
-					if in.AcceptanceSuite != nil {
+					if suite != nil {
 						checkCoverage(scratch, it.report, executed)
 					}
 				}
@@ -449,7 +471,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			checksEnd = time.Now()
 			tr.item, tr.itemStart = "", time.Time{}
 		}
-		if in.AcceptanceSuite != nil {
+		if suite != nil {
 			uncovered := []string{}
 			for _, path := range p.UncoveredAcceptance {
 				if !executed[path] {
@@ -500,7 +522,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			p.Failing = append(p.Failing, c.Name)
 		}
 	}
-	if in.AcceptanceSuite != nil && in.AcceptanceSuite.RequireFullCoverage && len(p.UncoveredAcceptance) > 0 {
+	if suite != nil && suite.RequireFullCoverage && len(p.UncoveredAcceptance) > 0 {
 		p.Failing = append(p.Failing, "uncovered acceptance: "+strings.Join(p.UncoveredAcceptance, ", "))
 	}
 	if specs != nil && specs.RequireUpdate && p.SpecUpdate.SpecsNotUpdated {

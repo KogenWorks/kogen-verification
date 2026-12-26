@@ -1,0 +1,84 @@
+{
+  "correct": {
+    "files": {
+      "verify/pass.go": {
+        "patch": "diff --git a/verify/pass.go b/verify/pass.go\nindex 583b539..fa19334 100644\n--- a/verify/pass.go\n+++ b/verify/pass.go\n@@ -75,6 +75,7 @@ type Pass struct {\n \tN                        int\n \tClean                    bool\n \tGreen                    bool\n+\tScenarioless             bool\n \tTree                     string\n \tSetup                    []CommandResult\n \tAcceptance               *Acceptance // nil: not run\n@@ -99,6 +100,7 @@ type passJSON struct {\n \tN                        int                       `json:\"n\"`\n \tClean                    bool                      `json:\"clean\"`\n \tGreen                    bool                      `json:\"green\"`\n+\tScenarioless             bool                      `json:\"scenarioless,omitempty\"`\n \tTree                     string                    `json:\"tree\"`\n \tSetup                    any                       `json:\"setup,omitempty\"`\n \tAcceptance               any                       `json:\"acceptance\"`\n@@ -130,6 +132,7 @@ func (p Pass) MarshalJSON() ([]byte, error) {\n \t\tu.ImplementationChanged, u.SpecsChanged, u.SpecsUnchanged = nonNil(u.ImplementationChanged), nonNil(u.SpecsChanged), nonNil(u.SpecsUnchanged)\n \t\tj.SpecUpdate = &u\n \t}\n+\tj.Scenarioless = p.Scenarioless\n \tj.DependencyReordered = p.dependencyReordered\n \tif p.PulledForward != nil {\n \t\texecutionOrder := nonNil(p.ExecutionOrder)\n@@ -189,6 +192,7 @@ func (p *Pass) UnmarshalJSON(data []byte) error {\n \t\tN                        int                       `json:\"n\"`\n \t\tClean                    bool                      `json:\"clean\"`\n \t\tGreen                    bool                      `json:\"green\"`\n+\t\tScenarioless             bool                      `json:\"scenarioless\"`\n \t\tTree                     string                    `json:\"tree\"`\n \t\tSetup                    []CommandResult           `json:\"setup\"`\n \t\tAcceptance               json.RawMessage           `json:\"acceptance\"`\n@@ -206,7 +210,7 @@ func (p *Pass) UnmarshalJSON(data []byte) error {\n \tif err := json.Unmarshal(data, &j); err != nil {\n \t\treturn err\n \t}\n-\t*p = Pass{dependencyReordered: j.DependencyReordered, ExecutionOrder: j.ExecutionOrder, PulledForward: j.PulledForward, N: j.N, Clean: j.Clean, Green: j.Green, Tree: j.Tree, Setup: j.Setup, Checks: j.Checks,\n+\t*p = Pass{dependencyReordered: j.DependencyReordered, ExecutionOrder: j.ExecutionOrder, PulledForward: j.PulledForward, N: j.N, Clean: j.Clean, Green: j.Green, Scenarioless: j.Scenarioless, Tree: j.Tree, Setup: j.Setup, Checks: j.Checks,\n \t\tSpeculative: j.Speculative, Cancelled: j.Cancelled, NotRun: j.NotRun, Moved: j.Moved, Failing: j.Failing, MaintainedModels: j.MaintainedModels, MaintainedFeatures: j.MaintainedFeatures, SpecUpdate: j.SpecUpdate}\n \tp.UncoveredAcceptance, p.UncoveredAcceptanceCount = j.UncoveredAcceptance, j.UncoveredAcceptanceCount\n \tif len(j.Acceptance) > 0 && string(j.Acceptance) != `\"not_run\"` && string(j.Acceptance) != \"null\" {\n@@ -411,11 +415,15 @@ func (p Pass) ChecksLine() string {\n \tif p.Model.State == \"none\" {\n \t\tmodel = \"model not applicable\"\n \t}\n-\tpassed, total := 0, 0\n-\tif p.Acceptance != nil {\n-\t\tpassed, total = p.Acceptance.Passed, len(p.Acceptance.Scenarios)\n+\tvar parts []string\n+\tif !p.Scenarioless {\n+\t\tpassed, total := 0, 0\n+\t\tif p.Acceptance != nil {\n+\t\t\tpassed, total = p.Acceptance.Passed, len(p.Acceptance.Scenarios)\n+\t\t}\n+\t\tparts = append(parts, fmt.Sprintf(\"acceptance %d/%d\", passed, total))\n \t}\n-\tparts := []string{fmt.Sprintf(\"acceptance %d/%d\", passed, total), model}\n+\tparts = append(parts, model)\n \tfor _, c := range p.Checks {\n \t\tparts = append(parts, c.Name+\" passed\")\n \t}\n"
+      },
+      "verify/run.go": {
+        "patch": "diff --git a/verify/run.go b/verify/run.go\nindex 2886144..f25de5b 100644\n--- a/verify/run.go\n+++ b/verify/run.go\n@@ -38,6 +38,10 @@ type Input struct {\n \t// stage's checks (named stage-<id>-<n>). Acceptance, models, maintained features and the project's checks\n \t// are not part of it, so such a pass is never whole-Intent proof.\n \tStage *Stage\n+\t// Scenarioless, when set on a whole pass, skips the Intent's acceptance command and\n+\t// acceptance suite coverage, records acceptance as passed with zero scenarios, and marks\n+\t// the pass record scenarioless.\n+\tScenarioless bool\n \t// MaintainedSpecs names the maintained specifications and the implementation they\n \t// describe; the pass then records which of them the candidate changed. Scoped stage\n \t// passes ignore it.\n@@ -227,12 +231,19 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \tfor i, cmd := range in.Config.Setup {\n \t\titems = append(items, item{name: fmt.Sprintf(\"setup-%d\", i+1), kind: \"setup\", command: cmd})\n \t}\n+\tscenarioless := in.Stage == nil && in.Scenarioless\n+\tsuite := in.AcceptanceSuite\n+\tif scenarioless {\n+\t\tsuite = nil\n+\t}\n \tif in.Stage != nil {\n \t\tfor i, cmd := range in.Stage.Checks {\n \t\t\titems = append(items, item{name: fmt.Sprintf(\"stage-%s-%d\", in.Stage.ID, i+1), kind: \"check\", command: cmd})\n \t\t}\n \t} else {\n-\t\titems = append(items, item{name: \"acceptance\", kind: \"acceptance\"})\n+\t\tif !scenarioless {\n+\t\t\titems = append(items, item{name: \"acceptance\", kind: \"acceptance\"})\n+\t\t}\n \t\tif model != nil {\n \t\t\titems = append(items, item{name: \"model\", kind: \"model\"})\n \t\t}\n@@ -274,7 +285,10 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t}\n \t}\n \texecuted := map[string]bool{}\n-\tp := Pass{N: in.N, Tree: before, Clean: true, Model: ModelNotRun, NotRun: []string{}, Setup: []CommandResult{}, Checks: []CommandResult{}, dependencyReordered: len(in.Dependencies) > 0}\n+\tp := Pass{N: in.N, Tree: before, Clean: true, Scenarioless: scenarioless, Model: ModelNotRun, NotRun: []string{}, Setup: []CommandResult{}, Checks: []CommandResult{}, dependencyReordered: len(in.Dependencies) > 0}\n+\tif scenarioless {\n+\t\tp.Acceptance = &Acceptance{Scenarios: []ScenarioResult{}, Problems: []string{}, BindingProblems: []string{}}\n+\t}\n \tif effective {\n \t\tp.PulledForward = nonNil(pulled)\n \t}\n@@ -317,8 +331,8 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\t}\n \t\t\tp.SpecUpdate = classifySpecUpdate(changed, specs)\n \t\t}\n-\t\tif in.AcceptanceSuite != nil {\n-\t\t\tfiles, err := suiteFiles(scratch, in.AcceptanceSuite.Location)\n+\t\tif suite != nil {\n+\t\t\tfiles, err := suiteFiles(scratch, suite.Location)\n \t\t\tif err != nil {\n \t\t\t\treturn nil, false, tr.fail(causeOther, err)\n \t\t\t}\n@@ -356,7 +370,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\t\t\t\tif !result.neverStarted && !result.cancelled {\n \t\t\t\t\t\t\ttr.completed = append(tr.completed, items[index+offset].name)\n \t\t\t\t\t\t}\n-\t\t\t\t\t\tif in.AcceptanceSuite != nil && !result.neverStarted {\n+\t\t\t\t\t\tif suite != nil && !result.neverStarted {\n \t\t\t\t\t\t\tcheckCoverage(scratch, items[index+offset].report, executed)\n \t\t\t\t\t\t}\n \t\t\t\t\t\tif !red {\n@@ -385,7 +399,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\t\tif err != nil {\n \t\t\t\t\treturn nil, false, tr.fail(causeRunner, err)\n \t\t\t\t}\n-\t\t\t\tif in.AcceptanceSuite != nil {\n+\t\t\t\tif suite != nil {\n \t\t\t\t\tacceptanceCoverage(scratch, report, executed)\n \t\t\t\t}\n \t\t\t\tp.Acceptance = &a\n@@ -400,7 +414,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\t\tif err != nil {\n \t\t\t\t\treturn nil, false, tr.fail(causeRunner, err)\n \t\t\t\t}\n-\t\t\t\tif in.AcceptanceSuite != nil {\n+\t\t\t\tif suite != nil {\n \t\t\t\t\tacceptanceCoverage(scratch, featureReport, executed)\n \t\t\t\t}\n \t\t\t\tp.MaintainedFeatures[featureIndex].Result = &a\n@@ -439,7 +453,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\t\t\tp.Setup = append(p.Setup, r)\n \t\t\t\t} else {\n \t\t\t\t\tp.Checks = append(p.Checks, r)\n-\t\t\t\t\tif in.AcceptanceSuite != nil {\n+\t\t\t\t\tif suite != nil {\n \t\t\t\t\t\tcheckCoverage(scratch, it.report, executed)\n \t\t\t\t\t}\n \t\t\t\t}\n@@ -449,7 +463,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\tchecksEnd = time.Now()\n \t\t\ttr.item, tr.itemStart = \"\", time.Time{}\n \t\t}\n-\t\tif in.AcceptanceSuite != nil {\n+\t\tif suite != nil {\n \t\t\tuncovered := []string{}\n \t\t\tfor _, path := range p.UncoveredAcceptance {\n \t\t\t\tif !executed[path] {\n@@ -500,7 +514,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\tp.Failing = append(p.Failing, c.Name)\n \t\t}\n \t}\n-\tif in.AcceptanceSuite != nil && in.AcceptanceSuite.RequireFullCoverage && len(p.UncoveredAcceptance) > 0 {\n+\tif suite != nil && suite.RequireFullCoverage && len(p.UncoveredAcceptance) > 0 {\n \t\tp.Failing = append(p.Failing, \"uncovered acceptance: \"+strings.Join(p.UncoveredAcceptance, \", \"))\n \t}\n \tif specs != nil && specs.RequireUpdate && p.SpecUpdate.SpecsNotUpdated {\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "runs acceptance when scenarioless is set",
+      "scenario": "Scenarioless whole pass skips acceptance and runs the other verification items",
+      "step": "Then skip-acceptance-without-a-feature: the pass is green without running the acceptance command",
+      "files": {
+        "verify/run.go": {
+          "patch": "diff --git a/verify/run.go b/verify/run.go\nindex f25de5b..e758132 100644\n--- a/verify/run.go\n+++ b/verify/run.go\n@@ -241,9 +241,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\titems = append(items, item{name: fmt.Sprintf(\"stage-%s-%d\", in.Stage.ID, i+1), kind: \"check\", command: cmd})\n \t\t}\n \t} else {\n-\t\tif !scenarioless {\n-\t\t\titems = append(items, item{name: \"acceptance\", kind: \"acceptance\"})\n-\t\t}\n+\t\titems = append(items, item{name: \"acceptance\", kind: \"acceptance\"})\n \t\tif model != nil {\n \t\t\titems = append(items, item{name: \"model\", kind: \"model\"})\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "omits scenarioless from the pass record",
+      "scenario": "Scenarioless whole pass skips acceptance and runs the other verification items",
+      "step": "And skip-acceptance-without-a-feature: the pass record carries scenarioless and round-trips through JSON",
+      "files": {
+        "verify/pass.go": {
+          "patch": "diff --git a/verify/pass.go b/verify/pass.go\nindex fa19334..7c1b5a7 100644\n--- a/verify/pass.go\n+++ b/verify/pass.go\n@@ -132,7 +132,6 @@ func (p Pass) MarshalJSON() ([]byte, error) {\n \t\tu.ImplementationChanged, u.SpecsChanged, u.SpecsUnchanged = nonNil(u.ImplementationChanged), nonNil(u.SpecsChanged), nonNil(u.SpecsUnchanged)\n \t\tj.SpecUpdate = &u\n \t}\n-\tj.Scenarioless = p.Scenarioless\n \tj.DependencyReordered = p.dependencyReordered\n \tif p.PulledForward != nil {\n \t\texecutionOrder := nonNil(p.ExecutionOrder)\n"
+        }
+      }
+    },
+    {
+      "name": "keeps acceptance part in scenarioless checks line",
+      "scenario": "Scenarioless whole pass skips acceptance and runs the other verification items",
+      "step": "And skip-acceptance-without-a-feature: the checks line is \"model not applicable, lint passed\"",
+      "files": {
+        "verify/pass.go": {
+          "patch": "diff --git a/verify/pass.go b/verify/pass.go\nindex fa19334..66eeedf 100644\n--- a/verify/pass.go\n+++ b/verify/pass.go\n@@ -416,7 +416,7 @@ func (p Pass) ChecksLine() string {\n \t\tmodel = \"model not applicable\"\n \t}\n \tvar parts []string\n-\tif !p.Scenarioless {\n+\tif true {\n \t\tpassed, total := 0, 0\n \t\tif p.Acceptance != nil {\n \t\t\tpassed, total = p.Acceptance.Passed, len(p.Acceptance.Scenarios)\n"
+        }
+      }
+    },
+    {
+      "name": "panics when acceptance suite is configured on a scenarioless pass",
+      "scenario": "Scenarioless whole pass skips acceptance suite coverage without panicking",
+      "step": "Then skip-acceptance-without-a-feature: the pass completes without panicking",
+      "files": {
+        "verify/run.go": {
+          "patch": "diff --git a/verify/run.go b/verify/run.go\nindex f25de5b..a9f217f 100644\n--- a/verify/run.go\n+++ b/verify/run.go\n@@ -463,7 +463,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t\t\tchecksEnd = time.Now()\n \t\t\ttr.item, tr.itemStart = \"\", time.Time{}\n \t\t}\n-\t\tif suite != nil {\n+\t\tif in.AcceptanceSuite != nil {\n \t\t\tuncovered := []string{}\n \t\t\tfor _, path := range p.UncoveredAcceptance {\n \t\t\t\tif !executed[path] {\n"
+        }
+      }
+    },
+    {
+      "name": "still runs acceptance suite coverage on a scenarioless pass",
+      "scenario": "Scenarioless whole pass skips acceptance suite coverage without panicking",
+      "step": "And skip-acceptance-without-a-feature: the pass is green with acceptance suite coverage skipped",
+      "files": {
+        "verify/run.go": {
+          "patch": "diff --git a/verify/run.go b/verify/run.go\nindex f25de5b..8a45c52 100644\n--- a/verify/run.go\n+++ b/verify/run.go\n@@ -233,9 +233,6 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \t}\n \tscenarioless := in.Stage == nil && in.Scenarioless\n \tsuite := in.AcceptanceSuite\n-\tif scenarioless {\n-\t\tsuite = nil\n-\t}\n \tif in.Stage != nil {\n \t\tfor i, cmd := range in.Stage.Checks {\n \t\t\titems = append(items, item{name: fmt.Sprintf(\"stage-%s-%d\", in.Stage.ID, i+1), kind: \"check\", command: cmd})\n"
+        }
+      }
+    },
+    {
+      "name": "skips acceptance even when scenarioless is not set",
+      "scenario": "Non-scenarioless pass keeps acceptance execution, pass record, and checks line unchanged",
+      "step": "Then skip-acceptance-without-a-feature: the acceptance command runs",
+      "files": {
+        "verify/run.go": {
+          "patch": "diff --git a/verify/run.go b/verify/run.go\nindex f25de5b..84ed91f 100644\n--- a/verify/run.go\n+++ b/verify/run.go\n@@ -231,7 +231,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,\n \tfor i, cmd := range in.Config.Setup {\n \t\titems = append(items, item{name: fmt.Sprintf(\"setup-%d\", i+1), kind: \"setup\", command: cmd})\n \t}\n-\tscenarioless := in.Stage == nil && in.Scenarioless\n+\tscenarioless := in.Stage == nil\n \tsuite := in.AcceptanceSuite\n \tif scenarioless {\n \t\tsuite = nil\n"
+        }
+      }
+    },
+    {
+      "name": "omits acceptance 0/0 from non-scenarioless checks line",
+      "scenario": "Non-scenarioless pass keeps acceptance execution, pass record, and checks line unchanged",
+      "step": "And skip-acceptance-without-a-feature: the zero-scenario non-scenarioless checks line is \"acceptance 0/0, model not applicable, lint passed\"",
+      "files": {
+        "verify/pass.go": {
+          "patch": "diff --git a/verify/pass.go b/verify/pass.go\nindex fa19334..b9dd787 100644\n--- a/verify/pass.go\n+++ b/verify/pass.go\n@@ -416,7 +416,7 @@ func (p Pass) ChecksLine() string {\n \t\tmodel = \"model not applicable\"\n \t}\n \tvar parts []string\n-\tif !p.Scenarioless {\n+\tif !p.Scenarioless && p.Acceptance != nil && len(p.Acceptance.Scenarios) > 0 {\n \t\tpassed, total := 0, 0\n \t\tif p.Acceptance != nil {\n \t\t\tpassed, total = p.Acceptance.Passed, len(p.Acceptance.Scenarios)\n"
+        }
+      }
+    }
+  ]
+}
