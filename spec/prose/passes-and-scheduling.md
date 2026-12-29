@@ -5,6 +5,11 @@
 - A failing check stops the pass and records every unreached check in `Pass.NotRun`.
 - If a check mutates a candidate file in the scratch copy, `Pass.Moved` lists that file and `Pass.Green` is false even when every command exits 0.
 
+## Allowed protected edits
+- When `Input.AllowedProtected` is not empty, `Verify` checks those edits with `project.CheckProtectedEdits` against the `Input.Start` files before any command runs. With no `Input.Intact`, it also refuses a changed protected path that is not allowed.
+- A problem makes the pass red with a failing `protected-edit-integrity` check and records every scheduled item in `Pass.NotRun`.
+- A valid allowed edit of `.kogen/project.yaml` makes the pass run the candidate's commands.
+
 ## Scenarioless whole passes
 - When `Input.Scenarioless` is true on a whole pass (`Stage == nil`), `Verify` skips the Intent acceptance command and `AcceptanceSuite` coverage, sets `Pass.Scenarioless` to true, records an empty passed acceptance result (`Status: 0`, `Passed: 0`, `Failed: 0`), omits `acceptance` from `Pass.ChecksLine()`, and still runs configured checks.
 

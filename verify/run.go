@@ -49,6 +49,8 @@ type Input struct {
 	// Intact is the baseline guard (VER-8): it returns the refusal when the approved baseline
 	// changed. It runs after each fixer and after the pass's commands.
 	Intact func() error
+
+	AllowedProtected []project.ProtectedEdit
 }
 
 // Stage is the gate of one milestone of a staged Build.
@@ -202,36 +204,14 @@ func Verify(ctx context.Context, s *sys.Session, in Input) (Pass, error) {
 	return p, err
 }
 
-// verify runs one pass over the current candidate (VER-6, VER-7, VER-9): the exact clean
-// candidate tree is materialized into a `kogen-verify-*` scratch directory with a synthetic
-// Git; setup commands run in order, then acceptance, the applicable model, maintained models, maintained features in supplied
-// order, and project checks with results in declaration order. A model check that already
-// passed in this Build is not run again (checkModelOnce). A concurrent group stops at the first
-// definitive red, retaining later work as speculative, cancelled, or not run. Files that changed in the scratch inputs or in the
-// checkout while the checks ran make the pass not green. The scratch directory is removed
-// whatever happens.
-func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass, error) {
-	s.Progress(fmt.Sprintf("kogen: verifying (pass %d)", in.N))
-	repo := in.repo(s)
-	before, err := repo.Tree(in.Start, in.Excluded)
-	if err != nil {
-		return Pass{}, tr.fail(causeTree, err)
-	}
-	var report string
-	if in.RunDir != "" {
-		report = filepath.Join(in.RunDir, fmt.Sprintf("acceptance-%d.ndjson", in.N))
-	} else {
-		dir := sys.TmpPath("kogen-verify-report")
-		defer os.RemoveAll(dir)
-		report = filepath.Join(dir, "acceptance.ndjson")
-	}
-	model := in.model()
-	scenarioless := in.Stage == nil && in.Scenarioless
-	suite := in.AcceptanceSuite
-	if scenarioless {
-		suite = nil
-	}
+type passPlan struct {
+	items           []item
+	pulled          []string
+	effective       bool
+	checkDependency bool
+}
 
+func planPass(in Input, model *project.ModelSpec, scenarioless bool, reportDir string) passPlan {
 	var items []item
 	for i, cmd := range in.Config.Setup {
 		items = append(items, item{name: fmt.Sprintf("setup-%d", i+1), kind: "setup", command: cmd})
@@ -273,17 +253,49 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			checkDependency = true
 		}
 	}
+	for i := range items {
+		if items[i].kind == "check" {
+			items[i].report = filepath.Join(reportDir, fmt.Sprintf("%d.json", i))
+		}
+	}
+	return passPlan{items: items, pulled: pulled, effective: effective, checkDependency: checkDependency}
+}
+
+// verify runs one pass over the current candidate (VER-6, VER-7, VER-9): the exact clean
+// candidate tree is materialized into a `kogen-verify-*` scratch directory with a synthetic
+// Git; setup commands run in order, then acceptance, the applicable model, maintained models, maintained features in supplied
+// order, and project checks with results in declaration order. A model check that already
+// passed in this Build is not run again (checkModelOnce). A concurrent group stops at the first
+// definitive red, retaining later work as speculative, cancelled, or not run. Files that changed in the scratch inputs or in the
+// checkout while the checks ran make the pass not green. The scratch directory is removed
+// whatever happens.
+func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass, error) {
+	s.Progress(fmt.Sprintf("kogen: verifying (pass %d)", in.N))
+	repo := in.repo(s)
+	before, err := repo.Tree(in.Start, in.Excluded)
+	if err != nil {
+		return Pass{}, tr.fail(causeTree, err)
+	}
+	var report string
+	if in.RunDir != "" {
+		report = filepath.Join(in.RunDir, fmt.Sprintf("acceptance-%d.ndjson", in.N))
+	} else {
+		dir := sys.TmpPath("kogen-verify-report")
+		defer os.RemoveAll(dir)
+		report = filepath.Join(dir, "acceptance.ndjson")
+	}
+	model := in.model()
+	scenarioless := in.Stage == nil && in.Scenarioless
+	suite := in.AcceptanceSuite
+	if scenarioless {
+		suite = nil
+	}
 
 	reportDir, err := os.MkdirTemp("", "kogen-check-reports-")
 	if err != nil {
 		return Pass{}, tr.fail(causeOther, err)
 	}
 	defer os.RemoveAll(reportDir)
-	for i := range items {
-		if items[i].kind == "check" {
-			items[i].report = filepath.Join(reportDir, fmt.Sprintf("%d.json", i))
-		}
-	}
 	executed := map[string]bool{}
 	p := Pass{N: in.N, Tree: before, Clean: true, Model: ModelNotRun, NotRun: []string{}, Setup: []CommandResult{}, Checks: []CommandResult{}, dependencyReordered: len(in.Dependencies) > 0}
 	if scenarioless {
@@ -296,9 +308,6 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			Problems:        []string{},
 			BindingProblems: []string{},
 		}
-	}
-	if effective {
-		p.PulledForward = nonNil(pulled)
 	}
 	if in.Stage == nil {
 		for _, m := range in.MaintainedModels {
@@ -316,12 +325,42 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 		specs = in.MaintainedSpecs
 	}
 	var checksEnd time.Time
+	effective := false
 	scratchMoved, red, err := func() ([]string, bool, error) {
 		scratch := sys.TmpPath("kogen-verify")
 		defer os.RemoveAll(scratch)
 		mat, err := repo.MaterializeOnBase(in.Start, before, scratch)
 		if err != nil {
 			return nil, false, tr.fail(causeTree, err)
+		}
+		red := false
+		if len(in.AllowedProtected) > 0 {
+			problems := project.CheckProtectedEdits(in.Config, startFileReader(repo, in.Start), scratch, in.AllowedProtected)
+			configAllowed := len(problems) == 0 && slices.ContainsFunc(in.AllowedProtected, func(edit project.ProtectedEdit) bool { return edit.Path == project.ConfigPath })
+			if in.Intact == nil && in.Start != "" && in.Intent != nil {
+				unallowed, err := unallowedProtectedChanges(repo, in, before, scratch)
+				if err != nil {
+					return nil, false, tr.fail(causeTree, err)
+				}
+				problems = append(problems, unallowed...)
+			}
+			if configAllowed {
+				config, err := candidateConfig(scratch, in.Config.Models)
+				if err != nil {
+					return nil, false, tr.fail(causeOther, err)
+				}
+				in.Config = config
+			}
+			if len(problems) > 0 {
+				p.Checks = append(p.Checks, CommandResult{Name: "protected-edit-integrity", Status: 1, Output: strings.Join(problems, "\n")})
+				red = true
+			}
+		}
+		planned := planPass(in, model, scenarioless, reportDir)
+		items := planned.items
+		effective = planned.effective
+		if effective {
+			p.PulledForward = nonNil(planned.pulled)
 		}
 		if err := SeedIgnored(in.Root, scratch); err != nil {
 			s.Progress("kogen: build outputs not reused: " + err.Error())
@@ -353,7 +392,6 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			in.Log = &identityLogger{inner: in.Log, identity: id}
 		}
 		quintTools := sync.OnceValues(func() (string, bool) { return quintToolsID(s, in.Tools, scratch) })
-		red := false
 		for index := 0; index < len(items); index++ {
 			it := items[index]
 			if red {
@@ -364,7 +402,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				tr.start = time.Now()
 			}
 			tr.item, tr.itemStart = it.name, time.Now()
-			if !effective && !checkDependency && in.Stage == nil && it.kind == "check" && attemptFrom(ctx) == nil {
+			if !effective && !planned.checkDependency && in.Stage == nil && it.kind == "check" && attemptFrom(ctx) == nil {
 				end := cohortEnd(items, index, s)
 				if end-index > 1 {
 					parallelIn := in
