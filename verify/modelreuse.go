@@ -10,25 +10,156 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
 )
 
-// passedModelsFile is the record, in a Build's run folder, of its passed model checks: the
-// number of the pass that ran Quint, under a hash of everything that decides the result.
 const passedModelsFile = "passed-models.json"
 
-// checkModelOnce is CheckModel for a verification pass: a check that already passed in this
-// Build (in.RunDir) with the same model sources, bounds and tools is reported as passed
-// without starting Quint. When what decides the result cannot be established, the check runs.
-// tools is the pass's quintToolsID.
+type hostModelRecord struct {
+	Version int    `json:"version"`
+	Key     string `json:"key"`
+	Model   string `json:"model"`
+}
+
+var (
+	hostModelCacheMaxEntries = 2048
+	hostModelCacheMaxBytes   = int64(4 << 20)
+	hostModelTmpStaleAge     = time.Hour
+)
+
+func hostModelCacheDir(s *sys.Session) string {
+	home := s.Getenv("HOME")
+	if home == "" || !filepath.IsAbs(home) {
+		return ""
+	}
+	return filepath.Join(home, ".cache", "kogen", "model-cache")
+}
+
+func writeAtomicFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(data)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func hostModelHit(cacheDir, key, model string) bool {
+	path := filepath.Join(cacheDir, key+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var rec hostModelRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return false
+	}
+	if rec.Version != 1 || rec.Key != key || rec.Model != model {
+		return false
+	}
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+	return true
+}
+
+func hostModelStore(cacheDir, key, model string) {
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return
+	}
+	data, err := json.Marshal(hostModelRecord{Version: 1, Key: key, Model: model})
+	if err != nil {
+		return
+	}
+	name := key + ".json"
+	if err := writeAtomicFile(filepath.Join(cacheDir, name), append(data, '\n')); err != nil {
+		return
+	}
+	pruneHostModelCache(cacheDir, name)
+}
+
+type cachedModelEntry struct {
+	name    string
+	modTime time.Time
+	size    int64
+}
+
+func pruneHostModelCache(cacheDir, keepName string) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	var files []cachedModelEntry
+	var totalBytes int64
+	for _, entry := range entries {
+		name := entry.Name()
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if strings.HasPrefix(name, ".tmp-") {
+			if time.Since(info.ModTime()) > hostModelTmpStaleAge {
+				_ = os.Remove(filepath.Join(cacheDir, name))
+			}
+			continue
+		}
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		files = append(files, cachedModelEntry{name: name, modTime: info.ModTime(), size: info.Size()})
+		totalBytes += info.Size()
+	}
+	if len(files) <= hostModelCacheMaxEntries && totalBytes <= hostModelCacheMaxBytes {
+		return
+	}
+	slices.SortFunc(files, func(a, b cachedModelEntry) int {
+		if a.modTime.Before(b.modTime) {
+			return -1
+		}
+		if a.modTime.After(b.modTime) {
+			return 1
+		}
+		return strings.Compare(a.name, b.name)
+	})
+	count := len(files)
+	for _, f := range files {
+		if count <= hostModelCacheMaxEntries && totalBytes <= hostModelCacheMaxBytes {
+			break
+		}
+		if f.name == keepName {
+			continue
+		}
+		err := os.Remove(filepath.Join(cacheDir, f.name))
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			count--
+			totalBytes -= f.size
+		}
+	}
+}
+
 func checkModelOnce(ctx context.Context, s *sys.Session, in Input, dir string, m *project.ModelSpec, tools func() (string, bool)) (ModelResult, error) {
 	check := func() (ModelResult, error) {
 		return CheckModel(ctx, s, dir, in.Tools, m, in.Evidence, in.Log)
 	}
+	cacheDir := hostModelCacheDir(s)
 	if in.RunDir == "" {
 		return check()
 	}
@@ -37,7 +168,7 @@ func checkModelOnce(ctx context.Context, s *sys.Session, in Input, dir string, m
 	if !sourcesKnown || !toolsKnown {
 		return check()
 	}
-	key := identityHash([]any{m.Path, sources, m.Invariants, m.Seed, m.Samples, m.Steps, toolsID})
+	key := identityHash([]any{"kogen-model-cache-v1", m.Path, sources, nonNil(m.Invariants), m.Seed, m.Samples, m.Steps, toolsID})
 
 	record := filepath.Join(in.RunDir, passedModelsFile)
 	passed := map[string]int{}
@@ -52,10 +183,17 @@ func checkModelOnce(ctx context.Context, s *sys.Session, in Input, dir string, m
 		logEvent(in.Log, map[string]any{"event": "model_reused", "model": m.Path, "from_pass": from})
 		return ModelResult{State: "ok", Problems: []string{}}, nil
 	}
+	if cacheDir != "" && hostModelHit(cacheDir, key, m.Path) {
+		logEvent(in.Log, map[string]any{"event": "model_reused", "model": m.Path, "scope": "host"})
+		return ModelResult{State: "ok", Problems: []string{}}, nil
+	}
 
 	result, err := check()
 	if err != nil || result.State != "ok" {
 		return result, err
+	}
+	if cacheDir != "" {
+		hostModelStore(cacheDir, key, m.Path)
 	}
 	passed[key] = in.N
 	data, err = json.Marshal(passed)
@@ -65,7 +203,7 @@ func checkModelOnce(ctx context.Context, s *sys.Session, in Input, dir string, m
 	if err := os.MkdirAll(in.RunDir, 0o755); err != nil {
 		return ModelResult{}, err
 	}
-	if err := writeRecordFile(record, data, createRecordFile); err != nil {
+	if err := writeAtomicFile(record, data); err != nil {
 		return ModelResult{}, err
 	}
 	return result, nil
@@ -113,11 +251,36 @@ func modelSources(dir, model string) ([][2]string, bool) {
 	return sources, true
 }
 
-// quintToolsID identifies the Node program and the files Quint runs from. It reports false
-// when either cannot be established.
+func isQuintDecidingEnv(k string) bool {
+	if strings.HasPrefix(k, "NODE_") || strings.HasPrefix(k, "QUINT_") {
+		return true
+	}
+	switch k {
+	case "FORCE_COLOR", "NO_COLOR", "COLORTERM", "TERM", "CI", "CLICOLOR", "CLICOLOR_FORCE",
+		"LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH":
+		return true
+	}
+	return false
+}
+
+func quintEnv(s *sys.Session) [][2]string {
+	values := map[string]string{}
+	for _, kv := range s.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			if isQuintDecidingEnv(k) {
+				values[k] = v
+			}
+		}
+	}
+	names := slices.Sorted(maps.Keys(values))
+	pairs := make([][2]string, 0, len(names))
+	for _, k := range names {
+		pairs = append(pairs, [2]string{k, values[k]})
+	}
+	return pairs
+}
+
 func quintToolsID(s *sys.Session, tools Tools, dir string) (string, bool) {
-	// The version is asked for because a version manager's launcher stays the same file
-	// while the Node it starts changes.
 	version := probeIdentityTool(filepath.Base(tools.Node), filepath.Dir(tools.Node), dir, s.Env)
 	if version.Status != "ok" {
 		return "", false
@@ -130,7 +293,7 @@ func quintToolsID(s *sys.Session, tools Tools, dir string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return identityHash([]any{tools.Node, node, version.Version, files}), true
+	return identityHash([]any{tools.Node, node, version.Version, tools.Quint, files, quintEnv(s), runtime.GOOS, runtime.GOARCH}), true
 }
 
 type packageManifest struct {

@@ -40,6 +40,7 @@ func realProject(t *testing.T, flags string) (*proj, Tools) {
 	t.Helper()
 	tools := realTools(t)
 	p := newProj(t)
+	p.Env = setEnv(p.Env, "HOME", t.TempDir())
 	p.Env = append(p.Env, "CASE_TRACE="+p.trace("cases"))
 	p.write("features/steps/fixture_steps.js", realSteps)
 	p.commit("real steps")

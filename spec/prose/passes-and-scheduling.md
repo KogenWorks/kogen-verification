@@ -32,3 +32,6 @@
 ## Fixer baseline guard
 - `verify.Fix` runs `commands.fix` in order in the checkout and calls `Input.Intact` after each fixer, including the last.
 - When `Intact` returns an error after an earlier fixer, `Fix` stops immediately with that error and does not run later fixers.
+
+## Host Quint model cache
+- `verify.Verify` remembers passed Quint model checks on the host under `$HOME/.cache/kogen/model-cache` keyed by every deciding input (model path, transitive imported `.qnt` sources, invariants, seed, samples, steps, Node and Quint entry paths, files, and version, deciding Node/Quint/color/loader environment variables, OS and arch), written atomically and pruned to bounded size, so a later Build on unchanged inputs skips Quint while any changed input or failing check runs Quint again.
