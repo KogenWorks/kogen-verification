@@ -492,6 +492,17 @@ func fakeTools(t *testing.T) verify.Tools {
 	return verify.Tools{Node: "/bin/sh", Cucumber: dir}
 }
 
+type specLogger struct {
+	mu     sync.Mutex
+	events []map[string]any
+}
+
+func (l *specLogger) Log(ev map[string]any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, ev)
+}
+
 type world struct {
 	suiteByIntent     verify.Pass
 	t                 *testing.T
@@ -506,6 +517,12 @@ type world struct {
 	intactErr         error
 	fixTraceEarly     string
 	fixTraceLast      string
+	modelCacheHome    string
+	modelCacheTools   verify.Tools
+	modelCacheTrace   string
+	modelCacheStarts2 int
+	modelCacheStarts3 int
+	modelCacheScope2  string
 	outlineFeature    string
 	outlineExpected   []project.Scenario
 	cleanAcc          verify.Acceptance
@@ -1108,6 +1125,75 @@ func buildSteps() map[string]stepFn {
 			b2, err := os.ReadFile(w.fixTraceLast)
 			if err != nil || string(b2) != "1\n2\n" {
 				w.t.Fatalf("last fix trace=%q err=%v want 1 then 2", string(b2), err)
+			}
+		},
+		`a verification repository with a stand-in Quint model and isolated host cache`: func(w *world) {
+			w.f = newRepoFixture(w.t, true)
+			w.modelCacheHome = w.t.TempDir()
+			w.modelCacheTrace = filepath.Join(w.f.aux, "quint-starts")
+			toolsDir := w.t.TempDir()
+			lib := filepath.Join(toolsDir, "node_modules")
+			node := filepath.Join(toolsDir, "node")
+			quint := filepath.Join(lib, "@informalsystems/quint/dist/src/cli.js")
+			for path, content := range map[string]string{
+				node: "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.0.0; exit 0; fi\nexec /bin/sh \"$@\"\n",
+				filepath.Join(lib, "@informalsystems/quint/package.json"): `{"name":"@informalsystems/quint"}`,
+				quint: fmt.Sprintf("echo \"$2\" >> '%s'\nexit 0\n", w.modelCacheTrace),
+			} {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					w.t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+					w.t.Fatal(err)
+				}
+			}
+			w.modelCacheTools = verify.Tools{Node: node, Quint: quint}
+			w.f.write("specs/types.qnt", "module types {}\n")
+			w.f.write("specs/alpha.qnt", "module alpha {\n  import types.* from \"./types\"\n}\n")
+			w.f.commit("add model")
+		},
+		`two separate Builds verify the unchanged model and a third Build edits an imported model file`: func(w *world) {
+			env := append(slices.Clone(w.f.env), "HOME="+w.modelCacheHome)
+			runPass := func() (int, string) {
+				_ = os.Remove(w.modelCacheTrace)
+				log := &specLogger{}
+				in := w.f.input(1)
+				in.RunDir = w.t.TempDir()
+				in.Tools = w.modelCacheTools
+				in.Log = log
+				in.MaintainedModels = []project.ModelSpec{{Path: "specs/alpha.qnt", Invariants: []string{"Safe"}, Seed: "7", Samples: "5", Steps: "5"}}
+				p, err := verify.Verify(context.Background(), sys.NewWith(env, w.f.root), in)
+				if err != nil || !p.Green {
+					w.t.Fatalf("verify pass failed: green=%v err=%v", p.Green, err)
+				}
+				starts := 0
+				if raw, err := os.ReadFile(w.modelCacheTrace); err == nil {
+					starts = len(strings.Fields(string(raw)))
+				}
+				scope := ""
+				for _, ev := range log.events {
+					if ev["event"] == "model_reused" {
+						scope, _ = ev["scope"].(string)
+					}
+				}
+				return starts, scope
+			}
+			starts1, _ := runPass()
+			if starts1 == 0 {
+				w.t.Fatal("first Build did not start Quint")
+			}
+			w.modelCacheStarts2, w.modelCacheScope2 = runPass()
+			w.f.write("specs/types.qnt", "module types { val X = 1 }\n")
+			w.modelCacheStarts3, _ = runPass()
+		},
+		`the second Build reuses the host cache with zero Quint starts`: func(w *world) {
+			if w.modelCacheStarts2 != 0 || w.modelCacheScope2 != "host" {
+				w.t.Fatalf("second Build starts=%d scope=%q, want 0 and host", w.modelCacheStarts2, w.modelCacheScope2)
+			}
+		},
+		`the third Build runs Quint again on the changed import`: func(w *world) {
+			if w.modelCacheStarts3 == 0 {
+				w.t.Fatal("third Build did not run Quint after imported file changed")
 			}
 		},
 		`a feature with an expanded outline and a regular scenario`: func(w *world) {

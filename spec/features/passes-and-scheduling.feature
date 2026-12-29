@@ -57,3 +57,9 @@ Feature: Verification passes and scheduling
     When verify.Fix runs with an earlier Intact error and with a last-fixer Intact error
     Then verify.Fix returns the Intact error in both cases
     And the second fixer runs in order only when the first Intact check passes
+
+  Scenario: Host Quint model cache reuses passed models across Builds and catches changes
+    Given a verification repository with a stand-in Quint model and isolated host cache
+    When two separate Builds verify the unchanged model and a third Build edits an imported model file
+    Then the second Build reuses the host cache with zero Quint starts
+    And the third Build runs Quint again on the changed import
