@@ -189,6 +189,15 @@ func TestConsumerSurface(t *testing.T) {
 	var _ func(context.Context, string, string, string, []string, []string, []string) (verify.StepRaw, bool, error) = verify.RunStepScript
 	var _ func(*sys.Session, verify.Tools, string, string) verify.ReuseSnapshot = verify.NewReuseSnapshot
 	var _ func(verify.ReuseSnapshot, string) string = verify.ReuseSnapshot.Key
+	var _ func(verify.Tools) map[string]string = verify.Tools.Env
+	var _ func(string, *sys.Session) bool = verify.IndependentGo
+	var _ func(string, string, string, string) string = verify.CheckKey
+	var _ func(*sys.Session, verify.Tools) map[string]string = verify.CommandEnv
+	var _ func(map[string]string) string = verify.ToolchainIdentity
+	var _ func(string, project.Check) string = verify.CheckEnvironment
+	var _ func(string, string, string) string = verify.HostCheckLedgerPath
+	var _ func(string, string, project.Check, string, string, string) (verify.CheckLedgerRecord, bool) = verify.HostCheckLedgerFind
+	var _ func(string, string, verify.CheckLedgerRecord) = verify.HostCheckLedgerWrite
 	_ = verify.Execute
 	_ = verify.ContractProbeRun
 	_ = verify.ContractShapeAcceptanceDeadline

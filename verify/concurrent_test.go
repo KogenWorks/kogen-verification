@@ -24,6 +24,7 @@ func TestIndependentGoCommands(t *testing.T) {
 		command, flags string
 		want           bool
 	}{
+		{`test -z "$(gofmt -l .)"`, "", true},
 		{"go build ./...", "", true}, {"go vet ./...", "-trimpath", true},
 		{"GOFLAGS=-trimpath go build ./...", "-toolexec=bad", true},
 		{"GOFLAGS=-trimpath go vet ./...", "", true},
@@ -31,7 +32,7 @@ func TestIndependentGoCommands(t *testing.T) {
 		{"echo go build ./...", "", false}, {"go test ./...", "", false},
 	} {
 		s := sys.NewWith([]string{"GOFLAGS=" + tc.flags}, ".")
-		if got := independentGo(tc.command, s); got != tc.want {
+		if got := IndependentGo(tc.command, s); got != tc.want {
 			t.Errorf("%q GOFLAGS=%q: got %v", tc.command, tc.flags, got)
 		}
 	}
@@ -350,5 +351,36 @@ func TestCohortRefusedMemberWritesNoLine(t *testing.T) {
 		if e["name"] == "refused" {
 			t.Fatalf("a member that never started logged a result: %v", e)
 		}
+	}
+}
+
+func TestVerifyGofmtOverlapsGoBuildAndCatchesFault(t *testing.T) {
+	t.Parallel()
+	p := newProj(t)
+	bin := t.TempDir()
+	fmtStarted := filepath.Join(p.Aux, "fmt-started")
+	goStarted := filepath.Join(p.Aux, "go-started")
+	gofmtScript := fmt.Sprintf("#!/bin/sh\nif grep -qx UNFORMATTED app.txt; then echo app.go; exit 0; fi\ntouch '%s'\nn=0\nwhile [ ! -f '%s' ] && [ $n -lt 200 ]; do sleep 0.02; n=$((n+1)); done\n[ -f '%s' ] || echo no-overlap\n", fmtStarted, goStarted, goStarted)
+	goScript := fmt.Sprintf("#!/bin/sh\ntouch '%s'\nn=0\nwhile [ ! -f '%s' ] && [ $n -lt 200 ]; do sleep 0.02; n=$((n+1)); done\n[ -f '%s' ]\n", goStarted, fmtStarted, fmtStarted)
+	if err := os.WriteFile(filepath.Join(bin, "gofmt"), []byte(gofmtScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(goScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p.Env = append(p.Env, "PATH="+bin+":"+os.Getenv("PATH"))
+	p.Config.Checks = []project.Check{
+		{Name: "format", Run: `test -z "$(gofmt -l .)"`},
+		{Name: "compile", Run: "go build ./..."},
+	}
+	s := sys.NewWith(p.Env, p.Root)
+	pass, err := Verify(context.Background(), s, p.input(1))
+	if err != nil || !pass.Green || len(pass.Checks) != 2 {
+		t.Fatalf("expected overlapping gofmt+go build pass: green=%v checks=%+v err=%v", pass.Green, pass.Checks, err)
+	}
+	p.write("app.txt", "UNFORMATTED\n")
+	passBad, err := Verify(context.Background(), s, p.input(2))
+	if err != nil || passBad.Green || len(passBad.Failing) == 0 || passBad.Failing[0] != "format" {
+		t.Fatalf("planted formatting fault missed: green=%v failing=%v err=%v", passBad.Green, passBad.Failing, err)
 	}
 }

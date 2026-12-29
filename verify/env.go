@@ -80,6 +80,8 @@ func (t Tools) RequireInstall(model bool) error {
 	return nil
 }
 
+func (t Tools) Env() map[string]string { return t.env() }
+
 func (t Tools) env() map[string]string {
 	env := map[string]string{}
 	for k, v := range map[string]string{"KOGEN_NODE": t.Node, "KOGEN_QUINT": t.Quint, "KOGEN_CUCUMBER": t.Cucumber} {

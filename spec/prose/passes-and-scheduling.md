@@ -22,7 +22,7 @@
 - `Pass.Complete` accepts a green reordered pass when every configured check ran in `ExecutionOrder` and passed.
 
 ## Parallel check groups
-- Adjacent checks sharing the same `ParallelGroup` run concurrently in one cohort and record results in declaration order.
+- Adjacent checks sharing the same `ParallelGroup` run concurrently in one cohort and record results in declaration order; ungrouped read-only Go checks recognized by `verify.IndependentGo` (`gofmt -l`, `go build ./...`, `go vet ./...`) also overlap.
 - When an earlier check in the group fails, `Verify` stops the pass, cancels later still-running checks in the cohort (recording them in `Cancelled`) or retains already-finished later checks in `Speculative`, and `Pass.Complete` rejects any pass carrying speculative or cancelled checks.
 
 ## Maintained specification tracking
@@ -35,3 +35,6 @@
 
 ## Host Quint model cache
 - `verify.Verify` remembers passed Quint model checks on the host under `$HOME/.cache/kogen/model-cache` keyed by every deciding input (model path, transitive imported `.qnt` sources, invariants, seed, samples, steps, Node and Quint entry paths, files, and version, deciding Node/Quint/color/loader environment variables, OS and arch), written atomically and pruned to bounded size, so a later Build on unchanged inputs skips Quint while any changed input or failing check runs Quint again.
+
+## Shared host check ledger
+- Passed checks are stored on the host under `$HOME/.cache/kogen/check-ledger` via `verify.HostCheckLedgerWrite` and looked up via `verify.HostCheckLedgerFind` keyed by check name, command, Git tree, toolchain and command-file environment (`verify.CheckEnvironment`), and verification snapshot (`verify.ReuseSnapshot.Key`), ignoring per-attempt variables including `KOGEN_SHAPE_REQUEST_INTENT` so Shape and Build share exact passes while any tree, command, tool, or environment change misses.

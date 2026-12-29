@@ -19,7 +19,7 @@ func cohortEnd(items []item, start int, s *sys.Session) int {
 	end := start
 	for end < len(items) {
 		it := items[end]
-		if it.kind != "check" || it.parallelGroup != group || (group == "" && !independentGo(it.command, s)) {
+		if it.kind != "check" || it.parallelGroup != group || (group == "" && !IndependentGo(it.command, s)) {
 			break
 		}
 		end++
@@ -27,13 +27,15 @@ func cohortEnd(items []item, start int, s *sys.Session) int {
 	return max(start+1, end)
 }
 
-// independentGo recognizes only the standard, test-free Go invocations.
-func independentGo(command string, s *sys.Session) bool {
+func IndependentGo(command string, s *sys.Session) bool {
 	switch command {
-	case "GOFLAGS=-trimpath go build ./...", "GOFLAGS=-trimpath go vet ./...":
+	case `test -z "$(gofmt -l .)"`, "GOFLAGS=-trimpath go build ./...", "GOFLAGS=-trimpath go vet ./...":
 		return true
 	case "go build ./...", "go vet ./...":
-		flags := s.Getenv("GOFLAGS")
+		flags := ""
+		if s != nil {
+			flags = s.Getenv("GOFLAGS")
+		}
 		return flags == "" || flags == "-trimpath"
 	}
 	return false
