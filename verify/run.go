@@ -362,7 +362,24 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 		if effective {
 			p.PulledForward = nonNil(planned.pulled)
 		}
-		if err := SeedIgnored(in.Root, scratch); err != nil {
+		depsPrepared := false
+		prepOpts := PrepareOptionsFromEnv(s.Env)
+		if hasKnownLockfile(mat.Paths) && !prepOpts.Disabled {
+			if err := seedIgnoredExcluding(in.Root, scratch, isDependencyOrBuildPath); err != nil {
+				s.Progress("kogen: build outputs not reused: " + err.Error())
+			}
+			prep, handled := prepareVerifyDependencies(ctx, s, repo, in, scratch, mat.Paths, prepOpts)
+			if handled {
+				s.Progress("kogen: dependencies " + prep.Line())
+				logEvent(in.Log, map[string]any{
+					"event":      "dependencies",
+					"status":     prep.Status(),
+					"reused":     prep.Reused,
+					"elapsed_ms": prep.Elapsed.Milliseconds(),
+				})
+				depsPrepared = true
+			}
+		} else if err := SeedIgnored(in.Root, scratch); err != nil {
 			s.Progress("kogen: build outputs not reused: " + err.Error())
 		}
 		if err := os.MkdirAll(filepath.Join(scratch, ".kogen/local"), 0o755); err != nil {
@@ -487,6 +504,11 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 				tr.completed = append(tr.completed, it.name)
 				red = m.Failed()
 			default:
+				if it.kind == "setup" && depsPrepared {
+					p.Setup = append(p.Setup, CommandResult{Name: it.name, Command: it.command, Status: 0})
+					tr.completed = append(tr.completed, it.name)
+					continue
+				}
 				if it.kind == "setup" {
 					s.Progress(fmt.Sprintf("kogen: running %s: %s", it.name, attemptFrom(ctx).Redact(it.command)))
 					count(in.Evidence, "setup")

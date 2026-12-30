@@ -15,9 +15,22 @@ import (
 // copy-on-write where the file system allows. Tracked content wins: a path already present in
 // dst is never replaced. .git and .kogen, which Kogen itself writes, are never copied.
 func SeedIgnored(src, dst string) error {
+	return seedIgnoredExcluding(src, dst, nil)
+}
+
+func seedIgnoredExcluding(src, dst string, skip func(string) bool) error {
 	rels, err := ignoredPaths(src)
 	if err != nil {
 		return err
+	}
+	if skip != nil {
+		filtered := rels[:0]
+		for _, rel := range rels {
+			if !skip(rel) {
+				filtered = append(filtered, rel)
+			}
+		}
+		rels = filtered
 	}
 	roots := []string{filepath.Clean(src)}
 	if r, err := filepath.EvalSymlinks(src); err == nil && r != roots[0] {
