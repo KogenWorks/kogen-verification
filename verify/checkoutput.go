@@ -296,7 +296,7 @@ func selectCheckOutput(output string, maxBytes int) string {
 	return selectHeadTail(lines, maxBytes)
 }
 
-func safeCheckFileName(passN int, name string) string {
+func safeCheckFileName(name string) string {
 	var b strings.Builder
 	for _, r := range name {
 		switch {
@@ -310,14 +310,14 @@ func safeCheckFileName(passN int, name string) string {
 	if cleaned == "" {
 		cleaned = "check"
 	}
-	return fmt.Sprintf("check-%d-%s.log", passN, cleaned)
+	return fmt.Sprintf("check-%s.log", cleaned)
 }
 
-func writeCheckOutputFile(ctx context.Context, runDir string, passN int, name, output string) (string, error) {
+func writeCheckOutputFile(ctx context.Context, runDir, name, output string) (string, error) {
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return "", err
 	}
-	path := filepath.Join(runDir, safeCheckFileName(passN, name))
+	path := filepath.Join(runDir, safeCheckFileName(name))
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
@@ -332,7 +332,7 @@ func saveFailedCheckOutput(ctx context.Context, in Input, r *CommandResult) {
 	if r.Status == 0 || in.RunDir == "" {
 		return
 	}
-	path, err := writeCheckOutputFile(ctx, in.RunDir, in.N, r.Name, r.Output)
+	path, err := writeCheckOutputFile(ctx, in.RunDir, r.Name, r.Output)
 	if err != nil {
 		return
 	}

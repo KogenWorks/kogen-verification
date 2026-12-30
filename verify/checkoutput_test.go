@@ -387,3 +387,76 @@ func TestVerifySavesMaskedFullOutputForFailedChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifySameFailureAcrossPassesGivesIdenticalFeedback(t *testing.T) {
+	t.Parallel()
+	p := newProj(t)
+	lines := []string{
+		"pkg/main.go:19:7: undefined: missingFn",
+	}
+	for i := 0; i < 400; i++ {
+		lines = append(lines, fmt.Sprintf("extra output line %03d %s", i+1, strings.Repeat("x", 50)))
+	}
+	outputFile := filepath.Join(p.Aux, "check-output.txt")
+	fullOutput := strings.Join(lines, "\n") + "\n"
+	if err := os.WriteFile(outputFile, []byte(fullOutput), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.Config.Checks = []project.Check{
+		{Name: "failing/check", Run: fmt.Sprintf("cat %s; exit 1", shellQuote(outputFile))},
+	}
+	runDir := filepath.Join(p.Aux, "run")
+	s := sys.New()
+	ctx := NewAttempt(p.Root, fixtureSlug, nil).Into(context.Background())
+
+	runPass := func(n int) (Pass, string) {
+		t.Helper()
+		in := p.input(n)
+		in.RunDir = runDir
+		in.Log = &memLog{}
+		in.Evidence = newEvidence()
+		pass, err := Verify(ctx, s, in)
+		if err != nil {
+			t.Fatalf("pass %d: got Verify err = %v, want nil", n, err)
+		}
+		if pass.Green {
+			t.Fatalf("pass %d: got pass.Green = true, want false", n)
+		}
+		return pass, pass.Feedback(p.Config.Acceptance.Run, "finish")
+	}
+
+	pass1, fb1 := runPass(1)
+	pass2, fb2 := runPass(2)
+
+	body := func(fb string) string {
+		_, rest, ok := strings.Cut(fb, "\n")
+		if !ok {
+			t.Fatalf("got feedback without newline: %q", fb)
+		}
+		return rest
+	}
+
+	if got, want := body(fb2), body(fb1); got != want {
+		t.Fatalf("got pass 2 feedback body:\n%s\nwant identical to pass 1:\n%s", got, want)
+	}
+	if len(pass1.Checks) != 1 || len(pass2.Checks) != 1 {
+		t.Fatalf("got checks len %d and %d, want 1", len(pass1.Checks), len(pass2.Checks))
+	}
+	logPath := pass2.Checks[0].OutputPath
+	if logPath == "" || logPath != pass1.Checks[0].OutputPath {
+		t.Fatalf("got output paths %q and %q, want same non-empty path", pass1.Checks[0].OutputPath, logPath)
+	}
+	if got, want := filepath.Base(logPath), "check-failing_check.log"; got != want {
+		t.Fatalf("got log filename %q, want %q", got, want)
+	}
+	if !strings.Contains(fb2, "full output: "+logPath) {
+		t.Fatalf("got feedback missing full output path %q:\n%s", logPath, fb2)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read full output file %q: %v", logPath, err)
+	}
+	if got := string(raw); got != fullOutput {
+		t.Fatalf("got full output len %d, want %d", len(got), len(fullOutput))
+	}
+}
