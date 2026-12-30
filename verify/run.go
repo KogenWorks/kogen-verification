@@ -608,7 +608,9 @@ func runLogged(ctx context.Context, s *sys.Session, in Input, dir, name, command
 	if timing.started {
 		s.Progress(endLine(name, r.Status, timing.wallMS))
 	}
-	return CommandResult{Name: name, Command: command, Status: r.Status, Output: r.Output}, nil
+	res := CommandResult{Name: name, Command: command, Status: r.Status, Output: r.Output}
+	saveFailedCheckOutput(ctx, in, &res)
+	return res, nil
 }
 
 // endLine is the progress line for a setup command or check that has ended: its outcome and

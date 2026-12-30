@@ -23,7 +23,7 @@
 - `Account` sets `ScenarioResult.RunnerObserver` when a failed step's Minitest or ExUnit summary reports a passing run, invalidated tests, or zero Minitest runs with an anchored literal name filter, and exempts negative tests whose first non-blank line states an expected failure or non-zero exit.
 
 ## Bounded, grouped repair feedback
-- `Pass.Feedback` masks labeled secrets, groups identical normalized failures across scenarios or checks into one entry naming the group, includes `NotRun` notices, and keeps the output within 16,384 UTF-8 bytes on complete line boundaries with a trailing `left out N items, B bytes` notice when truncated.
+- `Pass.Feedback` masks labeled secrets, groups identical normalized failures across scenarios or checks into one entry naming the group, includes `NotRun` notices, keeps the output within 16,384 UTF-8 bytes on complete line boundaries with a trailing `left out N items, B bytes` notice when truncated, and for long failed-check output selects failure lines with surrounding context and the end (or the beginning and end when none match) while marking omitted line counts and naming any saved masked full-output file.
 
 ## Acceptance suite coverage
 - When `Input.AcceptanceSuite` names a feature folder, `Verify` records `.feature` files executed by acceptance or reported in `KOGEN_CHECK_REPORT` JSON, lists unexecuted `.feature` files in `UncoveredAcceptance`, and fails the pass when `RequireFullCoverage` is true.

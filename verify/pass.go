@@ -14,10 +14,11 @@ import (
 
 // CommandResult is one setup command or project check that ran.
 type CommandResult struct {
-	Name    string `json:"name"`
-	Command string `json:"command"`
-	Status  int    `json:"status"`
-	Output  string `json:"output"`
+	Name       string `json:"name"`
+	Command    string `json:"command"`
+	Status     int    `json:"status"`
+	Output     string `json:"output"`
+	OutputPath string `json:"-"`
 }
 
 // MaintainedModelResult records the outcome for one supplied model.
@@ -494,12 +495,55 @@ func (p Pass) Feedback(acceptanceRun, completion string) string {
 			problems(f.Result.Problems, f.Result.Scenarios)
 		}
 	}
-	var commands []feedbackItem
+	var trailing []feedbackPart
+	if line := coverageLine(p.UncoveredAcceptance); line != "" {
+		trailing = append(trailing, feedbackPart{line, 0})
+	}
+	for _, failure := range p.Failing {
+		if strings.HasPrefix(failure, "uncovered acceptance: ") {
+			trailing = append(trailing, feedbackPart{failure, 0})
+		}
+	}
+	if line := p.specNotice(); line != "" {
+		trailing = append(trailing, feedbackPart{line, 0})
+	}
+	if len(p.Moved) > 0 {
+		trailing = append(trailing, feedbackPart{"files changed while checks ran: " + strings.Join(p.Moved, ", "), 0})
+	}
+	if len(p.NotRun) > 0 {
+		trailing = append(trailing, feedbackPart{NotRunNotice(p.NotRun), 0})
+	}
+	var failingCommands []CommandResult
 	for _, c := range slices.Concat(p.Setup, p.Checks) {
 		if c.Status != 0 {
-			tail := Tail(mask(c.Output), 60)
-			commands = append(commands, feedbackItem{failing: true, text: fmt.Sprintf("check %s (%s): failed, exit status %d\n%s", c.Name, mask(c.Command), c.Status, indent(tail)), detail: strconv.Itoa(c.Status) + ":" + normalizeFeedback(tail, c.Name), name: c.Name, display: indent(normalizeFeedback(tail, c.Name))})
+			failingCommands = append(failingCommands, c)
 		}
+	}
+	overhead := 0
+	for _, part := range parts {
+		overhead += len(part.text) + 1
+	}
+	for _, part := range trailing {
+		overhead += len(part.text) + 1
+	}
+	headers := make([]string, len(failingCommands))
+	for i, c := range failingCommands {
+		header := fmt.Sprintf("check %s (%s): failed, exit status %d", c.Name, mask(c.Command), c.Status)
+		if c.OutputPath != "" {
+			header += "\n  full output: " + mask(c.OutputPath)
+		}
+		headers[i] = header
+		overhead += len(header) + 2
+	}
+	checkBudget := feedbackBudget
+	if len(failingCommands) > 0 {
+		available := feedbackBudget - overhead
+		checkBudget = max(minCheckBudget, available/len(failingCommands))
+	}
+	var commands []feedbackItem
+	for i, c := range failingCommands {
+		excerpt := selectCheckOutput(mask(c.Output), checkBudget)
+		commands = append(commands, feedbackItem{failing: true, text: headers[i] + "\n" + indent(excerpt), detail: strconv.Itoa(c.Status) + ":" + normalizeFeedback(excerpt, c.Name), name: c.Name, display: indent(normalizeFeedback(excerpt, c.Name))})
 	}
 	parts = append(parts, groupFeedback(commands, "checks")...)
 	for _, section := range []struct {
@@ -510,36 +554,26 @@ func (p Pass) Feedback(acceptanceRun, completion string) string {
 			add(section.label, 0)
 			var items []feedbackItem
 			for _, r := range section.results {
-				tail := Tail(mask(r.Output), 60)
-				text := fmt.Sprintf("%s (%s): status %d\n%s", r.Name, mask(r.Command), r.Status, indent(tail))
 				if r.Status == 0 {
+					tail := Tail(mask(r.Output), 60)
+					text := fmt.Sprintf("%s (%s): status %d\n%s", r.Name, mask(r.Command), r.Status, indent(tail))
 					// Passed results remain distinct and are not failing items.
 					items = append(items, feedbackItem{text: text})
 				} else {
-					detail := normalizeFeedback(tail, r.Name)
+					excerpt := selectCheckOutput(mask(r.Output), minCheckBudget)
+					header := fmt.Sprintf("%s (%s): status %d", r.Name, mask(r.Command), r.Status)
+					if r.OutputPath != "" {
+						header += "\n  full output: " + mask(r.OutputPath)
+					}
+					text := header + "\n" + indent(excerpt)
+					detail := normalizeFeedback(excerpt, r.Name)
 					items = append(items, feedbackItem{failing: true, text: text, detail: strconv.Itoa(r.Status) + ":" + detail, name: r.Name, display: indent(detail)})
 				}
 			}
 			parts = append(parts, groupFeedback(items, "checks")...)
 		}
 	}
-	if line := coverageLine(p.UncoveredAcceptance); line != "" {
-		add(line, 0)
-	}
-	for _, failure := range p.Failing {
-		if strings.HasPrefix(failure, "uncovered acceptance: ") {
-			add(failure, 0)
-		}
-	}
-	if line := p.specNotice(); line != "" {
-		add(line, 0)
-	}
-	if len(p.Moved) > 0 {
-		add("files changed while checks ran: "+strings.Join(p.Moved, ", "), 0)
-	}
-	if len(p.NotRun) > 0 {
-		add(NotRunNotice(p.NotRun), 0)
-	}
+	parts = append(parts, trailing...)
 	return limitFeedback(parts)
 }
 
@@ -615,7 +649,7 @@ func groupFeedback(items []feedbackItem, label string) []feedbackPart {
 	return parts
 }
 func limitFeedback(parts []feedbackPart) string {
-	const budget = 16384
+	const budget = feedbackBudget
 	texts := make([]string, len(parts))
 	for i := range parts {
 		texts[i] = parts[i].text

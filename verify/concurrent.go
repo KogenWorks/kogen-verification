@@ -163,6 +163,7 @@ func runCohortCheck(ctx context.Context, cancelWork <-chan struct{}, parent *sys
 		progressMu.Unlock()
 	}
 	r := CommandResult{Name: it.name, Command: it.command, Status: o.res.Status, Output: o.res.Output}
+	saveFailedCheckOutput(ctx, in, &r)
 	return cohortResult{result: r, cancelled: cancelled}
 }
 

@@ -1587,8 +1587,11 @@ func buildSteps() map[string]stepFn {
 			if len(w.feedbackOut) > 16384 {
 				w.t.Fatalf("feedback length=%d > 16384", len(w.feedbackOut))
 			}
-			if !strings.Contains(w.feedbackOut, "left out ") || !strings.HasSuffix(w.feedbackOut, " bytes") {
-				w.t.Fatalf("expected trailing left-out notice, got tail: %q", w.feedbackOut[max(0, len(w.feedbackOut)-80):])
+			if !strings.Contains(w.feedbackOut, "lines omitted ...]") || !strings.Contains(w.feedbackOut, "row-00 ") || !strings.Contains(w.feedbackOut, "row-29 ") {
+				w.t.Fatalf("expected omitted line marker with head and tail, got tail: %q", w.feedbackOut[max(0, len(w.feedbackOut)-80):])
+			}
+			if !strings.Contains(w.feedbackOut, "not run because an earlier item failed: test") {
+				w.t.Fatalf("expected not_run notice retained in feedback: %q", w.feedbackOut[max(0, len(w.feedbackOut)-80):])
 			}
 			wantRowLen := len("  row-00 ") + 900
 			for _, line := range strings.Split(w.feedbackOut, "\n") {
