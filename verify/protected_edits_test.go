@@ -202,7 +202,6 @@ func TestVerifyAllowedProtectedEditsRefusesOtherProtectedChangesWithoutIntact(t 
 	}
 	p.write("scripts/added.sh", "#!/bin/sh\ntrue\n")
 	p.write(project.ModelsPath, "")
-	p.write(project.IntentDir(fixtureSlug)+"/notes.md", "own uncommitted file\n")
 	s, _ := p.session()
 	in := p.protectedInput("package.json", "package-lock.json")
 	pass, err := Verify(context.Background(), s, in)
@@ -219,6 +218,26 @@ func TestVerifyAllowedProtectedEditsRefusesOtherProtectedChangesWithoutIntact(t 
 	}
 	if got := strings.Split(pass.Checks[0].Output, "\n"); !slices.Equal(got, want) {
 		t.Fatalf("got problems=%q, want %q", got, want)
+	}
+
+	p.write(project.IntentDir(fixtureSlug)+"/notes.md", "own uncommitted file\n")
+	before, err := p.Repo.Tree(in.Start, in.Excluded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch := t.TempDir()
+	if _, err := p.Repo.MaterializeOnBase(in.Start, before, scratch); err != nil {
+		t.Fatal(err)
+	}
+	unallowed, err := unallowedProtectedChanges(p.Repo, in, before, scratch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(unallowed, want) {
+		t.Fatalf("got unallowed=%q, want %q", unallowed, want)
+	}
+	if err := os.Remove(filepath.Join(p.Root, project.IntentDir(fixtureSlug)+"/notes.md")); err != nil {
+		t.Fatal(err)
 	}
 
 	in.Intact = func() error { return nil }

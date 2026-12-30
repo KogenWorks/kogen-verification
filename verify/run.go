@@ -334,6 +334,14 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			return nil, false, tr.fail(causeTree, err)
 		}
 		red := false
+		committedIntents, err := committedIntentChanges(repo, in.Start, before)
+		if err != nil {
+			return nil, false, tr.fail(causeTree, err)
+		}
+		if len(committedIntents) > 0 {
+			p.Checks = append(p.Checks, CommandResult{Name: "committed-intents", Status: 1, Output: strings.Join(committedIntents, "\n")})
+			red = true
+		}
 		if len(in.AllowedProtected) > 0 {
 			problems := project.CheckProtectedEdits(in.Config, startFileReader(repo, in.Start), scratch, in.AllowedProtected)
 			configAllowed := len(problems) == 0 && slices.ContainsFunc(in.AllowedProtected, func(edit project.ProtectedEdit) bool { return edit.Path == project.ConfigPath })
@@ -611,6 +619,43 @@ func unique(paths []string) []string {
 		}
 	}
 	return out
+}
+
+func committedIntentChanges(repo *git.Repo, start, before string) ([]string, error) {
+	var paths []string
+	if start != "" && before != "" {
+		out, err := repo.OK("diff", "--no-renames", "--name-only", "--diff-filter=AM", "-z", start, before, "--", ".kogen/intents/")
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, parseNulPaths(out)...)
+	}
+	cached, err := repo.OK("diff", "--cached", "--no-renames", "--name-only", "--diff-filter=AM", "-z", "--", ".kogen/intents/")
+	if err != nil {
+		return nil, err
+	}
+	paths = append(paths, parseNulPaths(cached)...)
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	lines := make([]string, len(paths))
+	for i, path := range paths {
+		lines[i] = path + ": .kogen/intents/ paths must not be committed or staged"
+	}
+	return lines, nil
+}
+
+func parseNulPaths(out string) []string {
+	if out == "" {
+		return nil
+	}
+	raw := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	paths := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
 }
 
 func runLogged(ctx context.Context, s *sys.Session, in Input, dir, name, command, report string) (CommandResult, error) {

@@ -142,6 +142,8 @@ func TestRealCucumberAndQuintPassGreenThenModelRedStopsTheChecks(t *testing.T) {
 
 	// A violated invariant fails the model with Quint's counterexample; checks do not run.
 	p.setModel(line("Safe,Broken"), map[string]string{modelPath: realModel})
+	p.commit("broken model")
+	in.Start = p.head()
 	os.Remove(p.trace("after"))
 	s, _ = p.session()
 	s.Env = p.Env

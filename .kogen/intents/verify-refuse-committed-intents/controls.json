@@ -1,0 +1,51 @@
+{
+  "correct": {
+    "files": {
+      "verify/run.go": {
+        "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -332,6 +332,12 @@\n \t\t\treturn nil, false, tr.fail(causeTree, err)\n \t\t}\n \t\tred := false\n+\t\tif problems, err := committedIntentChanges(repo, in.Start, before); err != nil {\n+\t\t\treturn nil, false, tr.fail(causeTree, err)\n+\t\t} else if len(problems) > 0 {\n+\t\t\tp.Checks = append(p.Checks, CommandResult{Name: \"committed-intents\", Status: 1, Output: strings.Join(problems, \"\\n\")})\n+\t\t\tred = true\n+\t\t}\n \t\tif len(in.AllowedProtected) > 0 {\n \t\t\tproblems := project.CheckProtectedEdits(in.Config, startFileReader(repo, in.Start), scratch, in.AllowedProtected)\n \t\t\tconfigAllowed := len(problems) == 0 && slices.ContainsFunc(in.AllowedProtected, func(edit project.ProtectedEdit) bool { return edit.Path == project.ConfigPath })\n@@ -800,3 +806,36 @@\n \t\tBindingProblems: []string{},\n \t}\n }\n+\n+func committedIntentChanges(repo *git.Repo, start, before string) ([]string, error) {\n+\tseen := map[string]bool{}\n+\tcollect := func(args ...string) error {\n+\t\tout, err := repo.OK(args...)\n+\t\tif err != nil {\n+\t\t\treturn err\n+\t\t}\n+\t\tfor _, path := range strings.Split(out, \"\\x00\") {\n+\t\t\tif path != \"\" {\n+\t\t\t\tseen[path] = true\n+\t\t\t}\n+\t\t}\n+\t\treturn nil\n+\t}\n+\tif start != \"\" && before != \"\" {\n+\t\tif err := collect(\"diff\", \"--no-renames\", \"--name-only\", \"--diff-filter=AM\", \"-z\", start, before, \"--\", \".kogen/intents/\"); err != nil {\n+\t\t\treturn nil, err\n+\t\t}\n+\t}\n+\tif err := collect(\"diff\", \"--cached\", \"--no-renames\", \"--name-only\", \"--diff-filter=AM\", \"-z\", \"--\", \".kogen/intents/\"); err != nil {\n+\t\treturn nil, err\n+\t}\n+\tif len(seen) == 0 {\n+\t\treturn nil, nil\n+\t}\n+\tpaths := make([]string, 0, len(seen))\n+\tfor path := range seen {\n+\t\tpaths = append(paths, path)\n+\t}\n+\tslices.Sort(paths)\n+\tproblems := make([]string, 0, len(paths))\n+\tfor _, path := range paths {\n+\t\tproblems = append(problems, path+\": path under .kogen/intents/ cannot be added or modified\")\n+\t}\n+\treturn problems, nil\n+}\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "ignores-committed-intent-add",
+      "scenario": "Verify rejects a candidate commit that adds an intent path",
+      "step": "Then verify-refuse-committed-intents: Verify fails and reports \".kogen/intents/new/intent.md\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -821,11 +821,6 @@\n \t\t}\n \t\treturn nil\n \t}\n-\tif start != \"\" && before != \"\" {\n-\t\tif err := collect(\"diff\", \"--no-renames\", \"--name-only\", \"--diff-filter=AM\", \"-z\", start, before, \"--\", \".kogen/intents/\"); err != nil {\n-\t\t\treturn nil, err\n-\t\t}\n-\t}\n \tif err := collect(\"diff\", \"--cached\", \"--no-renames\", \"--name-only\", \"--diff-filter=AM\", \"-z\", \"--\", \".kogen/intents/\"); err != nil {\n \t\treturn nil, err\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "ignores-staged-only-intent",
+      "scenario": "Verify rejects a staged-only intent path",
+      "step": "Then verify-refuse-committed-intents: Verify fails and reports \".kogen/intents/staged-only/intent.md\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -826,9 +826,6 @@\n \t\t\treturn nil, err\n \t\t}\n \t}\n-\tif err := collect(\"diff\", \"--cached\", \"--no-renames\", \"--name-only\", \"--diff-filter=AM\", \"-z\", \"--\", \".kogen/intents/\"); err != nil {\n-\t\treturn nil, err\n-\t}\n \tif len(seen) == 0 {\n \t\treturn nil, nil\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "omits-offending-path",
+      "scenario": "Verify rejects a candidate commit that modifies an intent path",
+      "step": "Then verify-refuse-committed-intents: Verify fails and reports \".kogen/intents/old/intent.md\"",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -837,6 +837,6 @@\n \tslices.Sort(paths)\n \tproblems := make([]string, 0, len(paths))\n \tfor _, path := range paths {\n-\t\tproblems = append(problems, path+\": path under .kogen/intents/ cannot be added or modified\")\n+\t\t_ = path\n+\t\tproblems = append(problems, \"committed intent path refused\")\n \t}\n \treturn problems, nil\n"
+        }
+      }
+    },
+    {
+      "name": "refuses-untouched-historical-intent",
+      "scenario": "Verify passes when only non-intent files change alongside historical intent files",
+      "step": "Then verify-refuse-committed-intents: Verify passes",
+      "files": {
+        "verify/run.go": {
+          "patch": "--- a/verify/run.go\n+++ b/verify/run.go\n@@ -822,7 +822,7 @@\n \t\treturn nil\n \t}\n \tif start != \"\" && before != \"\" {\n-\t\tif err := collect(\"diff\", \"--no-renames\", \"--name-only\", \"--diff-filter=AM\", \"-z\", start, before, \"--\", \".kogen/intents/\"); err != nil {\n+\t\tif err := collect(\"ls-tree\", \"-r\", \"--name-only\", \"-z\", before, \"--\", \".kogen/intents/\"); err != nil {\n \t\t\treturn nil, err\n \t\t}\n \t}\n"
+        }
+      }
+    }
+  ]
+}

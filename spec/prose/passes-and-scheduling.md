@@ -5,6 +5,12 @@
 - A failing check stops the pass and records every unreached check in `Pass.NotRun`.
 - If a check mutates a candidate file in the scratch copy, `Pass.Moved` lists that file and `Pass.Green` is false even when every command exits 0.
 
+## Refused committed intent paths
+- On every `verify.Verify` pass, `Verify` checks both the candidate diff (`Input.Start..before`) and `git diff --cached` with `--no-renames --name-only --diff-filter=AM -z` for added or modified paths under `.kogen/intents/`.
+- Any offending path fails the pass with a `CommandResult` named `committed-intents` (status `1`) listing one line per offending path, sets the pass red, and records every scheduled item in `Pass.NotRun`.
+- Deleted and untouched historical `.kogen/intents/` files are allowed, and nothing is appended to `Pass.Checks` when no offending path is found.
+- Excluded uncommitted Intent folders (`Input.Excluded`) stay out of the candidate tree and are absent from the candidate diff.
+
 ## Allowed protected edits
 - When `Input.AllowedProtected` is not empty, `Verify` checks those edits with `project.CheckProtectedEdits` against the `Input.Start` files before any command runs. With no `Input.Intact`, it also refuses a changed protected path that is not allowed.
 - A problem makes the pass red with a failing `protected-edit-integrity` check and records every scheduled item in `Pass.NotRun`.

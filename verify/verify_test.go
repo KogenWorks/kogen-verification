@@ -223,6 +223,7 @@ func TestFirstRedItemStopsTheLaterOnesAndNamesThem(t *testing.T) {
 			p.Config.Checks = []project.Check{{Name: "lint", Run: appendTo(p.trace("ran"), "lint")}, {Name: "unit", Run: appendTo(p.trace("ran"), "unit")}}
 			if tc.name == "acceptance" {
 				p.setModel(project.ModelPath(fixtureSlug)+" invariants=X seed=1 samples=1 steps=1", map[string]string{project.ModelPath(fixtureSlug): "module m { val X = true }\n"})
+				p.commit("model")
 			}
 			tc.setup(p)
 			s, _ := p.session()
