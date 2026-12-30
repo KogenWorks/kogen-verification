@@ -82,6 +82,10 @@ func readinessPath(root, slug string) string {
 	return filepath.Join(root, ".kogen/local/readiness", slug+".json")
 }
 
+func isKogenLocalPath(p string) bool {
+	return p == ".kogen/local" || strings.HasPrefix(p, ".kogen/local/")
+}
+
 type inputs struct {
 	baseline []string
 	sha      string
@@ -96,11 +100,27 @@ func (r *Readiness) inputs(s *sys.Session, slug string) (inputs, error) {
 	}
 	repo := r.repo(s)
 	head := repo.Head()
-	tree, err := repo.Tree(head, nil)
+	tree, err := readinessTree(repo, head)
 	if err != nil {
 		return inputs{}, err
 	}
 	return inputs{baseline, project.Hash(r.Root, baseline), head, tree}, nil
+}
+
+func readinessTree(repo *git.Repo, head string) (string, error) {
+	res, err := repo.Run("check-ignore", "-q", ".kogen/local/")
+	if err != nil {
+		return "", err
+	}
+	var excluded []string
+	switch res.Status {
+	case 0:
+	case 1:
+		excluded = []string{".kogen/local"}
+	default:
+		return "", fmt.Errorf("git check-ignore failed (status %d): %s", res.Status, strings.TrimSpace(res.Stderr))
+	}
+	return repo.Tree(head, excluded)
 }
 
 func modelValue(m *project.ModelSpec) any {
@@ -389,9 +409,10 @@ func (r *Readiness) Check(ctx context.Context, s *sys.Session, slug string) (rea
 	if err != nil {
 		return nil, err
 	}
+	mutations = slices.DeleteFunc(mutations, isKogenLocalPath)
 	if len(mutations) > 0 {
 		e := sys.Fail("intent", "not_ready", "readiness changed candidate files", 1)
-		e.Lines = mutations
+		e.Lines = append([]string{e.Detail}, mutations...)
 		return nil, e
 	}
 	if r.Gate != nil {

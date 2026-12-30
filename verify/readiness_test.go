@@ -167,8 +167,13 @@ func TestReadinessRefusals(t *testing.T) {
 		}, "intent", "not_ready", "the Intent is not ready to build", prefixed("skipped: First (line 2)", "skipped: Later (line 4)")},
 		{"setup fails", func(p *proj) { p.Config.Setup = []string{"echo before; echo setup-bad; exit 3"} }, "environment", "setup_failed", "Setup setup-1 failed (status=3).", one2("before", "setup-bad", "commands.setup[0]: echo before; echo setup-bad; exit 3", setupNext)},
 		{"setup changes the candidate", func(p *proj) { p.Config.Setup = []string{"echo changed > app.txt; echo added > added.txt"} }, "intent", "not_ready", "readiness changed candidate files", func(t *testing.T, l []string) {
-			slices.Sort(l)
-			eqSlice(t, "mutations", l, []string{"added.txt", "app.txt"})
+			if len(l) == 0 {
+				t.Fatal("missing refusal lines")
+			}
+			eq(t, "heading", l[0], "readiness changed candidate files")
+			files := slices.Clone(l[1:])
+			slices.Sort(files)
+			eqSlice(t, "mutations", files, []string{"added.txt", "app.txt"})
 		}},
 		{"intent cannot be read", func(p *proj) {
 			p.write(project.FeaturePath(fixtureSlug), "nonsense\n")
@@ -1024,5 +1029,52 @@ func TestReadinessInstallGateBeforeAcceptance(t *testing.T) {
 	}
 	if ready.AcceptanceExit != 0 || len(ready.Scenarios) != 2 || ready.Failures() {
 		t.Fatalf("readiness: %+v", ready)
+	}
+}
+
+func TestReadinessIgnoresKogenLocalFilesWithoutGitignore(t *testing.T) {
+	cases := []struct {
+		name      string
+		gitignore string
+		setup     []string
+		wantLines []string
+	}{
+		{
+			name:      "setup stamp only",
+			gitignore: "build/\n",
+			setup:     []string{"true"},
+		},
+		{
+			name:      "extra kogen local file",
+			gitignore: "",
+			setup:     []string{"mkdir -p .kogen/local && echo note > .kogen/local/extra.txt"},
+		},
+		{
+			name:      "tracked file edit refused with explanation",
+			gitignore: "build/\n",
+			setup:     []string{"echo changed > app.txt"},
+			wantLines: []string{"readiness changed candidate files", "app.txt"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTmp(t)
+			p := newProj(t)
+			p.write(".gitignore", tc.gitignore)
+			p.Config.Setup = tc.setup
+			p.git("add", ".gitignore")
+			p.git("commit", "-m", "gitignore without kogen local")
+			s, _ := p.session()
+			_, err := p.readiness().Check(context.Background(), s, fixtureSlug)
+			if len(tc.wantLines) == 0 {
+				if err != nil {
+					t.Fatalf("Check got err %v, want nil", err)
+				}
+				return
+			}
+			e := failWith(t, err, "intent", "not_ready")
+			eq(t, "detail", e.Detail, "readiness changed candidate files")
+			eqSlice(t, "lines", e.Lines, tc.wantLines)
+		})
 	}
 }
