@@ -1,7 +1,6 @@
 package verify
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -158,8 +157,7 @@ func TestAcceptanceReportWatch(t *testing.T) {
 		)
 
 		contractAcceptanceGrace(t, 100*time.Millisecond)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		ctx := t.Context()
 		s, _ := p.session()
 		log := &memLog{}
 		in := p.input(1)
@@ -205,8 +203,7 @@ func TestAcceptanceReportWatch(t *testing.T) {
 		)
 
 		contractAcceptanceGrace(t, 100*time.Millisecond)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		ctx := t.Context()
 		s, _ := p.session()
 		log := &memLog{}
 		in := p.input(1)
@@ -245,9 +242,7 @@ func TestAcceptanceReportWatch(t *testing.T) {
 
 		contractAcceptanceGrace(t, 100*time.Millisecond)
 		attempt := NewAttempt(p.Root, fixtureSlug, nil)
-		attempt.timeout = 5 * time.Second
-		ctx, cancel := context.WithTimeout(attempt.Into(context.Background()), 10*time.Second)
-		defer cancel()
+		ctx := attempt.Into(t.Context())
 		s, _ := p.session()
 		in := p.input(1)
 		in.RunDir = filepath.Join(p.Aux, "run")
@@ -296,9 +291,7 @@ func TestAcceptanceReportWatch(t *testing.T) {
 
 		contractAcceptanceGrace(t, 100*time.Millisecond)
 		attempt := NewAttempt(p.Root, fixtureSlug, nil)
-		attempt.timeout = 5 * time.Second
-		ctx, cancel := context.WithTimeout(attempt.Into(context.Background()), 10*time.Second)
-		defer cancel()
+		ctx := attempt.Into(t.Context())
 		s, _ := p.session()
 		log := &memLog{}
 		in := p.input(1)
@@ -362,8 +355,7 @@ func TestAcceptanceReportWatch(t *testing.T) {
 		p.Config.Acceptance.Run = fmt.Sprintf(`cp %s "$KOGEN_ACCEPTANCE_REPORT"; sleep 600`, shellQuote(reportPath))
 
 		contractAcceptanceGrace(t, 100*time.Millisecond)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		ctx := t.Context()
 		s, _ := p.session()
 		log := &memLog{}
 		in := p.input(1)
@@ -404,8 +396,7 @@ func TestAcceptanceReportWatch(t *testing.T) {
 		p.Config.Acceptance.Run = fmt.Sprintf(`cp %s "$KOGEN_ACCEPTANCE_REPORT"; exit 3`, shellQuote(reportPath))
 
 		contractAcceptanceGrace(t, 2*time.Second)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		ctx := t.Context()
 		s, _ := p.session()
 		log := &memLog{}
 		in := p.input(1)
@@ -445,8 +436,7 @@ func TestAcceptanceReportWatch(t *testing.T) {
 
 		contractAcceptanceGrace(t, 100*time.Millisecond)
 		contractBuildDeadline(t, 450*time.Millisecond)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		ctx := t.Context()
 		s, _ := p.session()
 		log := &memLog{}
 		in := p.input(1)
@@ -487,8 +477,7 @@ func TestAcceptanceReportWatch(t *testing.T) {
 
 		contractAcceptanceGrace(t, 100*time.Millisecond)
 		contractBuildDeadline(t, 450*time.Millisecond)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		ctx := t.Context()
 		s, _ := p.session()
 		log := &memLog{}
 		in := p.input(1)

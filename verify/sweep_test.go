@@ -44,13 +44,14 @@ func TestAcceptanceTargets(t *testing.T) {
 
 func sweepAlive(pid int) bool { return pid > 0 && syscall.Kill(pid, 0) != syscall.ESRCH }
 
-func sweepGoneSoon(pid int) bool {
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+func sweepGoneSoon(ctx context.Context, pid int) bool {
+	for ctx.Err() == nil {
 		if !sweepAlive(pid) {
 			return true
 		}
+		time.Sleep(25 * time.Millisecond)
 	}
-	return false
+	return !sweepAlive(pid)
 }
 
 func sweepRoot(t *testing.T) (root, slug string) {
@@ -116,7 +117,7 @@ open(sys.argv[1], "w").write("%d %d" % (parent.pid, child))
 		t.Fatal(err)
 	}
 	for _, pid := range sweepPIDs(t, pidFile, 2) {
-		if !sweepGoneSoon(pid) {
+		if !sweepGoneSoon(t.Context(), pid) {
 			t.Errorf("process %d is still running after the acceptance run", pid)
 		}
 	}
@@ -204,7 +205,7 @@ func TestAcceptanceStopsDetachedServers(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, pid := range sweepPIDs(t, pidFile, 1) {
-				if !sweepGoneSoon(pid) {
+				if !sweepGoneSoon(t.Context(), pid) {
 					t.Errorf("server %d is still running after the acceptance run", pid)
 				}
 			}
@@ -237,8 +238,7 @@ func TestProcHoldsFile(t *testing.T) {
 		return c.Process.Pid
 	}
 	holder, bystander := start(marker), start(other)
-	deadline := time.Now().Add(5 * time.Second)
-	for !procHoldsFile(holder, dev, ino) && time.Now().Before(deadline) {
+	for !procHoldsFile(holder, dev, ino) && t.Context().Err() == nil {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if !procHoldsFile(holder, dev, ino) {
@@ -381,7 +381,7 @@ func TestStepStopsDetachedServers(t *testing.T) {
 					if !sweepAlive(pid) {
 						continue
 					}
-					if !sweepGoneSoon(pid) {
+					if !sweepGoneSoon(t.Context(), pid) {
 						t.Errorf("server %d is still running after the step", pid)
 					}
 				}
@@ -407,7 +407,7 @@ func TestStepThatTimesOutIsSwept(t *testing.T) {
 		t.Fatal("the step did not time out")
 	}
 	for _, pid := range sweepPIDs(t, pidFile, 1) {
-		if !sweepGoneSoon(pid) {
+		if !sweepGoneSoon(t.Context(), pid) {
 			t.Errorf("server %d is still running after the timed out step", pid)
 		}
 	}

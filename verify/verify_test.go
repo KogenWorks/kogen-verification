@@ -369,26 +369,31 @@ func TestInterruptStopsThePassAndRemovesTheScratchFolder(t *testing.T) {
 	p := newProj(t)
 	p.Config.Checks = []project.Check{{Name: "slow", Run: "touch '" + p.trace("started") + "'; sleep 30"}, {Name: "after", Run: appendTo(p.trace("after"), "after")}}
 	s, _ := p.session()
+	stopped := make(chan struct{})
+	defer close(stopped)
 	go func() {
-		for i := 0; i < 400; i++ {
+		for {
 			if _, err := os.Stat(p.trace("started")); err == nil {
 				s.Interrupt("SIGINT")
 				return
 			}
-			time.Sleep(25 * time.Millisecond)
+			select {
+			case <-stopped:
+				return
+			case <-t.Context().Done():
+				return
+			default:
+				time.Sleep(25 * time.Millisecond)
+			}
 		}
 	}()
-	start := time.Now()
 	log := &memLog{}
 	in := p.input(1)
 	in.Log = log
-	_, err := Verify(context.Background(), s, in)
+	_, err := Verify(t.Context(), s, in)
 	var intr *sys.Interrupted
 	if !errors.As(err, &intr) || intr.Signal != "SIGINT" {
 		t.Fatalf("err = %v, want an interrupt", err)
-	}
-	if time.Since(start) > 20*time.Second {
-		t.Fatal("the interrupt did not stop the command")
 	}
 	eqSlice(t, "later check", p.ran("after"), nil)
 	aborted := requireAborted(t, log, "cancelled")

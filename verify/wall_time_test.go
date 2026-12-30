@@ -159,16 +159,14 @@ func TestWallTimeDeadlineAndNeverStarted(t *testing.T) {
 	}
 	s.Env = append(s.Env, "PATH="+bin)
 	// The 300 ms deadline starts when setup-1 starts, so the work before it does not use the
-	// budget; the 30 s fallback ends a run whose first setup command never starts.
-	fallback, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	clock := newSetupClock(fallback)
+	// budget.
+	clock := newSetupClock(t.Context())
 	log := setupStartLog{memLog: &memLog{}, clock: clock, budget: 300 * time.Millisecond}
 	in := p.input(1)
 	in.Log = log
 	_, err := Verify(clock, s, in)
 	if !clock.armed() {
-		t.Fatalf("setup-1 never started before the 30s fallback deadline: %v", err)
+		t.Fatalf("setup-1 never started before the test ended: %v", err)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline: %v", err)

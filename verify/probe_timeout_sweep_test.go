@@ -3,7 +3,6 @@
 package verify
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,11 +18,9 @@ func TestProbeRealTimeoutEscaped(t *testing.T) {
 	pidfile := filepath.Join(t.TempDir(), "pid")
 	_, restore := ContractProbeDeadline(1500*time.Millisecond, nil)
 	defer restore()
-	ctx, cancel := context.WithTimeout(context.Background(), 11*time.Second)
-	defer cancel()
 	log := &sweepLog{}
 	command := fmt.Sprintf("python3 -c 'import os,time\nif os.fork()==0:\n os.setsid(); open(%q,\"w\").write(str(os.getpid())); time.sleep(120)' & sleep 1; echo launched; sleep 120", pidfile)
-	r, err := (Probe{Root: root, Command: command, Log: log}).Run(ctx, sessionFor(root))
+	r, err := (Probe{Root: root, Command: command, Log: log}).Run(t.Context(), sessionFor(root))
 	if err != nil || !r.TimedOut {
 		t.Fatalf("r=%+v err=%v", r, err)
 	}

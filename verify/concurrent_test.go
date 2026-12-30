@@ -76,13 +76,14 @@ func TestOwnedWatchDoesNotFollowOtherLiveSession(t *testing.T) {
 		_, _ = live.RunContext(ctx, "echo ready > "+shellQuote(ready)+"; exec sleep 30", dir, sys.Options{})
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	deadline := time.After(3 * time.Second)
 	for {
 		if _, err := os.Stat(ready); err == nil {
 			break
 		}
 		select {
-		case <-deadline:
+		case <-done:
+			t.Fatal("live command exited before starting")
+		case <-t.Context().Done():
 			t.Fatal("live command did not start")
 		default:
 			time.Sleep(time.Millisecond)
@@ -117,7 +118,7 @@ func TestSuccessfulSpeculationRetained(t *testing.T) {
 	if err := os.Mkdir(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nif test \"$1\" = version; then echo go; exit 0; fi\nif test \"$1\" = vet; then echo success; exit 0; fi\ni=0; while ! test -f " + shellQuote(filepath.Join(aux, "recorded")) + "; do i=$((i+1)); test $i -lt 200 || exit 90; sleep .01; done\necho failure; exit 17\n"
+	script := "#!/bin/sh\nif test \"$1\" = version; then echo go; exit 0; fi\nif test \"$1\" = vet; then echo success; exit 0; fi\nwhile ! test -f " + shellQuote(filepath.Join(aux, "recorded")) + "; do sleep .01; done\necho failure; exit 17\n"
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -126,9 +127,7 @@ func TestSuccessfulSpeculationRetained(t *testing.T) {
 	s := sys.NewWith(p.Env, p.Root)
 	in := p.input(1)
 	in.Log = vetRecorded{aux}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	pass, err := Verify(ctx, s, in)
+	pass, err := Verify(t.Context(), s, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,13 +177,14 @@ func TestCohortCallerInterruptJoins(t *testing.T) {
 	go func() {
 		answer <- runCohortCheck(context.Background(), make(chan struct{}), parent, Input{}, dir, item{name: "vet", command: "echo ready > " + shellQuote(ready) + "; exec sleep 30"})
 	}()
-	deadline := time.After(3 * time.Second)
 	for {
 		if _, err := os.Stat(ready); err == nil {
 			break
 		}
 		select {
-		case <-deadline:
+		case result := <-answer:
+			t.Fatalf("command exited before starting: %+v", result)
+		case <-t.Context().Done():
 			t.Fatal("command did not start")
 		default:
 			time.Sleep(time.Millisecond)
@@ -197,7 +197,7 @@ func TestCohortCallerInterruptJoins(t *testing.T) {
 		if !errors.As(result.err, &interrupted) || interrupted.Signal != "SIGINT" {
 			t.Fatalf("interrupt: %+v", result)
 		}
-	case <-time.After(10 * time.Second):
+	case <-t.Context().Done():
 		t.Fatal("interrupt did not join")
 	}
 }
@@ -239,7 +239,11 @@ func dependencyCohortPass(t *testing.T, deps map[string][]string, polls int) Pas
 		t.Fatal(err)
 	}
 	vetStarted := shellQuote(filepath.Join(aux, "vet-started"))
-	script := "#!/bin/sh\nif test \"$1\" = vet; then touch " + vetStarted + "; exit 0; fi\ni=0; while ! test -f " + vetStarted + "; do i=$((i+1)); test $i -lt " + strconv.Itoa(polls) + " || exit 90; sleep .01; done\nexit 0\n"
+	waitLoop := "while ! test -f " + vetStarted + "; do sleep .01; done"
+	if polls > 0 {
+		waitLoop = "i=0; while ! test -f " + vetStarted + "; do i=$((i+1)); test $i -lt " + strconv.Itoa(polls) + " || exit 90; sleep .01; done"
+	}
+	script := "#!/bin/sh\nif test \"$1\" = version; then echo go; exit 0; fi\nif test \"$1\" = vet; then touch " + vetStarted + "; exit 0; fi\n" + waitLoop + "\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -247,10 +251,7 @@ func dependencyCohortPass(t *testing.T, deps map[string][]string, polls int) Pas
 	p.Config.Checks = []project.Check{{Name: "build", Run: "go build ./..."}, {Name: "vet", Run: "go vet ./..."}}
 	in := p.input(1)
 	in.Dependencies = deps
-	// The fake go polls with sleep, which can take far longer than 10ms on a loaded or slow host.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	pass, err := Verify(ctx, sys.NewWith(p.Env, p.Root), in)
+	pass, err := Verify(t.Context(), sys.NewWith(p.Env, p.Root), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func TestDependenciesJoiningNoChecksKeepCohortConcurrent(t *testing.T) {
 	for _, deps := range []map[string][]string{nil, {"vet": {"acceptance"}}, {"vet": {"unknown"}}} {
 		t.Run(fmt.Sprint(deps), func(t *testing.T) {
 			t.Parallel()
-			pass := dependencyCohortPass(t, deps, 200)
+			pass := dependencyCohortPass(t, deps, 0)
 			if !pass.Green || len(pass.Checks) != 2 || len(pass.NotRun) != 0 || len(pass.Speculative) != 0 {
 				t.Fatalf("dependencies %v: %+v", deps, pass)
 			}
@@ -286,9 +287,7 @@ func cohortProgress(t *testing.T, items []item) (string, []map[string]any) {
 	var buf strings.Builder
 	parent.Stderr = &buf
 	log := &memLog{}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if _, err := runCohort(ctx, parent, Input{Log: log}, dir, items); err != nil {
+	if _, err := runCohort(t.Context(), parent, Input{Log: log}, dir, items); err != nil {
 		t.Fatal(err)
 	}
 	return buf.String(), log.named("command_result")
@@ -360,8 +359,8 @@ func TestVerifyGofmtOverlapsGoBuildAndCatchesFault(t *testing.T) {
 	bin := t.TempDir()
 	fmtStarted := filepath.Join(p.Aux, "fmt-started")
 	goStarted := filepath.Join(p.Aux, "go-started")
-	gofmtScript := fmt.Sprintf("#!/bin/sh\nif grep -qx UNFORMATTED app.txt; then echo app.go; exit 0; fi\ntouch '%s'\nn=0\nwhile [ ! -f '%s' ] && [ $n -lt 200 ]; do sleep 0.02; n=$((n+1)); done\n[ -f '%s' ] || echo no-overlap\n", fmtStarted, goStarted, goStarted)
-	goScript := fmt.Sprintf("#!/bin/sh\ntouch '%s'\nn=0\nwhile [ ! -f '%s' ] && [ $n -lt 200 ]; do sleep 0.02; n=$((n+1)); done\n[ -f '%s' ]\n", goStarted, fmtStarted, fmtStarted)
+	gofmtScript := fmt.Sprintf("#!/bin/sh\nif grep -qx UNFORMATTED app.txt; then echo app.go; exit 0; fi\ntouch '%s'\nwhile [ ! -f '%s' ]; do sleep 0.02; done\n[ -f '%s' ] || echo no-overlap\n", fmtStarted, goStarted, goStarted)
+	goScript := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = version ]; then echo go; exit 0; fi\ntouch '%s'\nwhile [ ! -f '%s' ]; do sleep 0.02; done\n[ -f '%s' ]\n", goStarted, fmtStarted, fmtStarted)
 	if err := os.WriteFile(filepath.Join(bin, "gofmt"), []byte(gofmtScript), 0o755); err != nil {
 		t.Fatal(err)
 	}

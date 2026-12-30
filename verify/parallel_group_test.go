@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
@@ -61,9 +60,7 @@ commands:
 	in := p.input(1)
 	in.AcceptanceSuite = &AcceptanceSuite{Location: "suite", RequireFullCoverage: true}
 	s, _ := p.session()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	pass, err := Verify(ctx, s, in)
+	pass, err := Verify(t.Context(), s, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,9 +78,7 @@ func TestParallelGroupCancellationAndTail(t *testing.T) {
 		{Name: "tail", Run: appendTo(p.trace("tail"), "ran")},
 	}
 	s, _ := p.session()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	pass, err := Verify(ctx, s, p.input(1))
+	pass, err := Verify(t.Context(), s, p.input(1))
 	if err != nil {
 		t.Fatal(err)
 	}
