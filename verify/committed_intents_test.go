@@ -16,6 +16,8 @@ func TestVerifyRefusesCommittedAndStagedIntentPaths(t *testing.T) {
 	cases := []struct {
 		name     string
 		setup    func(t *testing.T, p *proj)
+		building string
+		excluded []string
 		wantFail []string
 		wantPass bool
 	}{
@@ -62,6 +64,38 @@ func TestVerifyRefusesCommittedAndStagedIntentPaths(t *testing.T) {
 			wantFail: []string{".kogen/intents/new/intent.md", ".kogen/intents/old/intent.md"},
 		},
 		{
+			name:     "own intent folder committed, staged and uncommitted is allowed",
+			building: "own",
+			setup: func(t *testing.T, p *proj) {
+				p.write(".kogen/intents/own/intent.md", "# Own\n")
+				p.git("add", "-A")
+				p.git("commit", "-qm", "add own intent")
+				p.write(".kogen/intents/own/staged.md", "# Staged\n")
+				p.git("add", ".kogen/intents/own/staged.md")
+				p.write(".kogen/intents/own/notes.md", "# Uncommitted\n")
+			},
+			wantPass: true,
+		},
+		{
+			name:     "another intent is refused while building",
+			building: "own",
+			setup: func(t *testing.T, p *proj) {
+				p.write(".kogen/intents/own/intent.md", "# Own\n")
+				p.write(".kogen/intents/own-other/intent.md", "# Other\n")
+				p.git("add", "-A")
+			},
+			wantFail: []string{".kogen/intents/own-other/intent.md"},
+		},
+		{
+			name:     "staged excluded intent folder is allowed",
+			excluded: []string{".kogen/intents/theirs"},
+			setup: func(t *testing.T, p *proj) {
+				p.write(".kogen/intents/theirs/draft.md", "# Theirs\n")
+				p.git("add", ".kogen/intents/theirs/draft.md")
+			},
+			wantPass: true,
+		},
+		{
 			name: "clean commit alongside untouched historical intent path",
 			setup: func(t *testing.T, p *proj) {
 				p.write("app.txt", "green\nupdated\n")
@@ -99,8 +133,12 @@ func TestVerifyRefusesCommittedAndStagedIntentPaths(t *testing.T) {
 				Repo:         p.Repo,
 				Config:       p.Config,
 				Start:        start,
+				Excluded:     tc.excluded,
 				N:            1,
 				Scenarioless: true,
+			}
+			if tc.building != "" {
+				in.Intent = &project.Intent{Slug: tc.building}
 			}
 			pass, err := Verify(context.Background(), s, in)
 			if err != nil {

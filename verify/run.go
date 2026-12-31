@@ -334,7 +334,7 @@ func verify(ctx context.Context, s *sys.Session, in Input, tr *passTrace) (Pass,
 			return nil, false, tr.fail(causeTree, err)
 		}
 		red := false
-		committedIntents, err := committedIntentChanges(repo, in.Start, before)
+		committedIntents, err := committedIntentChanges(repo, in.Start, before, in.Intent, in.Excluded)
 		if err != nil {
 			return nil, false, tr.fail(causeTree, err)
 		}
@@ -621,7 +621,7 @@ func unique(paths []string) []string {
 	return out
 }
 
-func committedIntentChanges(repo *git.Repo, start, before string) ([]string, error) {
+func committedIntentChanges(repo *git.Repo, start, before string, building *project.Intent, excluded []string) ([]string, error) {
 	var paths []string
 	if start != "" && before != "" {
 		out, err := repo.OK("diff", "--no-renames", "--name-only", "--diff-filter=AM", "-z", start, before, "--", ".kogen/intents/")
@@ -635,6 +635,13 @@ func committedIntentChanges(repo *git.Repo, start, before string) ([]string, err
 		return nil, err
 	}
 	paths = append(paths, parseNulPaths(cached)...)
+	allowed := slices.Clone(excluded)
+	if building != nil && building.Slug != "" {
+		allowed = append(allowed, project.IntentDir(building.Slug))
+	}
+	paths = slices.DeleteFunc(paths, func(path string) bool {
+		return slices.ContainsFunc(allowed, func(root string) bool { return path == root || strings.HasPrefix(path, root+"/") })
+	})
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	lines := make([]string, len(paths))

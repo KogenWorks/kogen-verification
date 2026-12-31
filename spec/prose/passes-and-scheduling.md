@@ -7,6 +7,7 @@
 
 ## Refused committed intent paths
 - On every `verify.Verify` pass, `Verify` checks both the candidate diff (`Input.Start..before`) and `git diff --cached` with `--no-renames --name-only --diff-filter=AM -z` for added or modified paths under `.kogen/intents/`.
+- Paths in the folder of the Intent being built (`Input.Intent`, `.kogen/intents/<slug>/`) are allowed, staged or committed. Staged paths under an `Input.Excluded` entry are allowed too. Every other added or modified path offends.
 - Any offending path fails the pass with a `CommandResult` named `committed-intents` (status `1`) listing one line per offending path, sets the pass red, and records every scheduled item in `Pass.NotRun`.
 - Deleted and untouched historical `.kogen/intents/` files are allowed, and nothing is appended to `Pass.Checks` when no offending path is found.
 - Excluded uncommitted Intent folders (`Input.Excluded`) stay out of the candidate tree and are absent from the candidate diff.
