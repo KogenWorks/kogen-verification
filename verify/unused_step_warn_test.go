@@ -144,6 +144,7 @@ func TestUnusedStepWarnReadiness(t *testing.T) {
 }
 
 func TestReadinessChecksConfiguredStepDirectory(t *testing.T) {
+	t.Parallel()
 	const stepsDir = "test/intents/steps"
 	const stepFile = stepsDir + "/fixture_steps.js"
 	for _, tc := range []struct {
@@ -154,7 +155,6 @@ func TestReadinessChecksConfiguredStepDirectory(t *testing.T) {
 		{"exit wrapper", warnWrapperSteps, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateTmp(t)
 			p, tools := warnProject(t)
 			p.write(stepFile, tc.steps)
 			p.write(project.IntentMDPath(fixtureSlug), strings.Replace(intentMD("not applicable — nothing to model", ""), warnStepFile, stepFile, 1))

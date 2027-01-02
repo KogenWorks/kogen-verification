@@ -88,7 +88,7 @@ func TestAlphaOne(t *testing.T) {}
 `
 
 func TestNamedFeedbackMissingTests(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	tools := realTools(t)
 	p := newProj(t)
 	feature := project.FeaturePath(fixtureSlug)

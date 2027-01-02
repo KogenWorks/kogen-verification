@@ -88,7 +88,7 @@ func TestReadinessChecksTheCleanCandidateAndKeepsCompleteEvidence(t *testing.T) 
 func fileExists(path string) bool { _, err := os.Stat(path); return err == nil }
 
 func TestReadinessAcceptsLegitimateRedAndRetainsObservations(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("app.txt", "red\n")
 	r := p.readiness()
@@ -211,7 +211,7 @@ func one2(want ...string) func(*testing.T, []string) {
 }
 
 func TestRecordPassRefusalListsEveryChangedInput(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	r := p.readiness()
 	s, _ := p.session()
@@ -237,7 +237,7 @@ func TestRecordPassRefusalListsEveryChangedInput(t *testing.T) {
 }
 
 func TestRecordPassRefusalNamesTheCandidateTree(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	r := p.readiness()
 	s, _ := p.session()
@@ -263,7 +263,7 @@ func TestRecordPassRefusalNamesTheCandidateTree(t *testing.T) {
 }
 
 func TestRecordPassRefusalNamesHead(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	r := p.readiness()
 	s, _ := p.session()
@@ -417,7 +417,7 @@ func TestReadinessCachedRequiresValidFailurePhases(t *testing.T) {
 }
 
 func TestSetupRunsInOrderAndWarmPreparationReusesItsStamp(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Setup = []string{appendTo(p.trace("setup"), "one"), appendTo(p.trace("setup"), "two")}
 	p.Config.Acceptance.StepsDir = "features/steps"
@@ -490,7 +490,7 @@ func TestSetupCommandResultsCarryWallTimeAlsoWhenTheCommandFails(t *testing.T) {
 }
 
 func TestSetupRefusalLinesRedactLabelledOutput(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Setup = []string{"echo password=abc12345; exit 4"}
 	r := p.readiness()
@@ -508,7 +508,7 @@ func TestSetupRefusalLinesRedactLabelledOutput(t *testing.T) {
 }
 
 func TestCancelledSetupCommandStillLogsItsResultWithWallTime(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Setup = []string{"sleep 30"}
 	r := p.readiness()
@@ -529,7 +529,7 @@ func TestCancelledSetupCommandStillLogsItsResultWithWallTime(t *testing.T) {
 }
 
 func TestNoSetupCommandsLogNeitherSetupEventAlsoOnAStampMatch(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Setup = nil
 	r := p.readiness()
@@ -545,7 +545,7 @@ func TestNoSetupCommandsLogNeitherSetupEventAlsoOnAStampMatch(t *testing.T) {
 }
 
 func TestSetupFailureStopsAtTheFirstFailedCommandWithItsLastLines(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Setup = []string{"seq 1 30; exit 9", appendTo(p.trace("later"), "later")}
 	s, _ := p.session()
@@ -565,7 +565,7 @@ func TestSetupFailureStopsAtTheFirstFailedCommandWithItsLastLines(t *testing.T) 
 }
 
 func TestSetupFailureOfAMissingProgramSaysItWasNotFound(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Setup = []string{"definitely-not-a-program --x"}
 	s, _ := p.session()
@@ -581,7 +581,7 @@ func TestSetupFailureOfAMissingProgramSaysItWasNotFound(t *testing.T) {
 
 // ExUnit: refinement_test.exs, a runner failure after passing scenarios.
 func TestRunnerFailureAfterPassingScenariosNeverSuppliesReusableReadiness(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Acceptance.Run = appendTo(p.trace("executions"), "run") + "; " + p.Config.Acceptance.Run + "; echo fresh runner failure; exit 17"
 	r := p.readiness()
@@ -601,6 +601,7 @@ func TestRunnerFailureAfterPassingScenariosNeverSuppliesReusableReadiness(t *tes
 
 // ExUnit: refinement_test.exs, readiness mutations cannot certify the changed baseline.
 func TestReadinessMutationsCannotCertifyTheChangedBaselineEvenOnRepeatedChecks(t *testing.T) {
+	t.Parallel()
 	for name, mutation := range map[string]string{
 		"intent file":   "printf '\\n' >> .kogen/intents/fixture/intent.md",
 		"staged input":  "printf new > staged-input.txt; git add staged-input.txt",
@@ -608,7 +609,6 @@ func TestReadinessMutationsCannotCertifyTheChangedBaselineEvenOnRepeatedChecks(t
 		"deleted input": "rm app.txt",
 	} {
 		t.Run(name, func(t *testing.T) {
-			isolateTmp(t)
 			p := newProj(t)
 			p.Config.Acceptance.Run = mutation + "; " + p.Config.Acceptance.Run
 			before := p.git("status", "--porcelain")
@@ -637,9 +637,9 @@ func TestReadinessMutationsCannotCertifyTheChangedBaselineEvenOnRepeatedChecks(t
 
 // ExUnit: refinement_test.exs, local ignored warmth seeds probes and readiness but stays out of the candidate.
 func TestLocallyIgnoredWarmthIsAvailableToProbesAndReadinessButOutOfTheCandidate(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"info exclude", "local excludes file"} {
 		t.Run(mode, func(t *testing.T) {
-			isolateTmp(t)
 			p := newProj(t)
 			if mode == "info exclude" {
 				os.WriteFile(filepath.Join(p.Root, ".git/info/exclude"), []byte("local-cache/\n"), 0o644)
@@ -1033,6 +1033,7 @@ func TestReadinessInstallGateBeforeAcceptance(t *testing.T) {
 }
 
 func TestReadinessIgnoresKogenLocalFilesWithoutGitignore(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		gitignore string
@@ -1058,7 +1059,6 @@ func TestReadinessIgnoresKogenLocalFilesWithoutGitignore(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateTmp(t)
 			p := newProj(t)
 			p.write(".gitignore", tc.gitignore)
 			p.Config.Setup = tc.setup

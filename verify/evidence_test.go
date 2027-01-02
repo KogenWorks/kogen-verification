@@ -97,7 +97,7 @@ func TestExecuteRunsDeclaredChecksInAProbeCopyAndRetainsTheActualOutcome(t *test
 
 // ExUnit: readiness_observations_test.exs, replacement bytes inside the disposable probe.
 func TestDeclaredChecksCannotQualifyReplacementBytesInsideTheirDisposableProbe(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	observer := "features/steps/observed_steps.js"
 	source := "reject submitted bytes\n"
@@ -133,7 +133,7 @@ func TestDeclaredChecksCannotQualifyReplacementBytesInsideTheirDisposableProbe(t
 
 // ExUnit: readiness_observations_test.exs, feedback bounded across obligations.
 func TestFeasibilityFeedbackIsBoundedAcrossObligationsWhileFullFailuresRemainInspectable(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("app.txt", "x")
 	cmd := `yes é | head -n 10000 | tr -d '\n'`
@@ -159,7 +159,7 @@ func TestFeasibilityFeedbackIsBoundedAcrossObligationsWhileFullFailuresRemainIns
 }
 
 func TestReadinessRunsDeclaredEvidenceAndRecordsItsProof(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("route.cjs", "route bytes\n")
 	p.setFeasibility(capability("route", "cat route.cjs", 0, "route bytes\n", "route.cjs"))
@@ -224,7 +224,7 @@ func TestCopyTreeKeepsIgnoredFilesAndLeavesOutGitAndLocalState(t *testing.T) {
 }
 
 func TestRunProbeReportsStatusOutputWallAndInputChanges(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("a.txt", "a")
 	s, _ := p.session()
@@ -265,7 +265,7 @@ func TestReadinessInterruptStopsAndCleansUp(t *testing.T) {
 }
 
 func TestProbeFilesStayInTheScratchCopyAndThePrepareStep(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	if err := os.Symlink("elsewhere", filepath.Join(p.Root, "link")); err != nil {
 		t.Fatal(err)
@@ -753,7 +753,7 @@ func renderErr(err error) string {
 }
 
 func TestDeclaredProbeEnvironmentMismatch(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("check.txt", "fixture")
 	home := t.TempDir()
@@ -809,7 +809,7 @@ func TestDeclaredProbeEnvironmentMismatch(t *testing.T) {
 }
 
 func TestDeclaredProbeExitMismatchHasNoEnvironmentExplanation(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("check.txt", "fixture")
 	p.setFeasibility(capability("exit", "echo stable", 1, "stable\n", "check.txt"))

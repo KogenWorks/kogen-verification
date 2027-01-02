@@ -347,7 +347,7 @@ func TestActualSummaryLeadsWithTheActualOutcome(t *testing.T) {
 }
 
 func TestExecuteMismatchLinesLeadWithTheSummaryOnceAndSkipMatchingChecks(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("in.txt", "input\n")
 	pad := " # " + strings.Repeat("padding ", 30)

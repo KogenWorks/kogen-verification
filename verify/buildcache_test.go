@@ -80,7 +80,7 @@ func TestBuildCacheSeedsOnlyTheSamePackageLockfileAndToolchain(t *testing.T) {
 
 // Without a lockfile of a known toolchain nothing is cached, and a nil cache does nothing.
 func TestBuildCacheIgnoresTreesWithoutALockfile(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Setup = []string{`mkdir -p build && echo compiled > build/dep`}
 	r := p.readiness()

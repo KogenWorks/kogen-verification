@@ -96,7 +96,7 @@ func TestRealDeclaredCucumberFailFastKeepsFailedAndSkippedCasesRedWhileCompleteE
 }
 
 func TestRealCucumberAndQuintPassGreenThenModelRedStopsTheChecks(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p, tools := realProject(t, " --fail-fast")
 	modelPath := project.ModelPath(fixtureSlug)
 	line := func(invs string) string {
@@ -186,7 +186,7 @@ func TestRealQuintTypecheckFailureIsNamedWithItsStatusAndOutput(t *testing.T) {
 }
 
 func TestRealReadinessChecksTheModelWithQuintAndRecordsItsOutcome(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p, tools := realProject(t, "")
 	install := t.TempDir()
 	os.WriteFile(filepath.Join(install, "node-path"), []byte(" "+tools.Node+"\n"), 0644)
@@ -237,7 +237,7 @@ func TestRealReadinessChecksTheModelWithQuintAndRecordsItsOutcome(t *testing.T) 
 }
 
 func TestRealProductRedTruncationReachesObservations(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p, tools := realProject(t, "")
 	message, _ := json.Marshal(strings.Repeat("é", 11000))
 	p.write("features/steps/fixture_steps.js", "const {Then} = require('@cucumber/cucumber');\nThen('the candidate succeeds', () => { throw new Error("+string(message)+"); });\n")
@@ -270,6 +270,7 @@ func TestRealProductRedTruncationReachesObservations(t *testing.T) {
 }
 
 func TestRealReadinessRefusesHarnessFailures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, feature, steps, location, message string }{
 		{"hook", "", `const {Before, Then} = require('@cucumber/cucumber');
 Before({name: 'shared fixture'}, () => { throw new TypeError('broken shared fixture'); });
@@ -283,7 +284,6 @@ Given('a fixture', () => { require('node:fs').readFileSync('fixtures/missing.jso
 Then('the candidate succeeds', () => {});`, "acceptance.feature line 3: Given a fixture", "ENOENT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateTmp(t)
 			p, tools := realProject(t, "")
 			if tc.feature != "" {
 				p.write(project.FeaturePath(fixtureSlug), tc.feature)
@@ -308,7 +308,7 @@ Then('the candidate succeeds', () => {});`, "acceptance.feature line 3: Given a 
 }
 
 func TestRealReadinessAcceptsSetupFailureOfAMissingFunction(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p, tools := realProject(t, "")
 	p.write(project.FeaturePath(fixtureSlug), "Feature: Fixture\n  Scenario: First\n    Given a prepared product\n    Then the candidate succeeds\n  Scenario: Later\n    Given a ready product\n    When the product starts\n    Then the candidate succeeds\n  Scenario: Broken\n    Given a ready product\n    Then the candidate succeeds\n")
 	p.write("features/steps/fixture_steps.js", `const {Given, When, Then} = require('@cucumber/cucumber');
@@ -368,7 +368,7 @@ func TestRealBothGeneratedRunnersPreserveFeatureAndReportPathsWithSpaces(t *test
 }
 
 func TestRealSkippedBackgroundAndExpandedOutlineObservations(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p, tools := realProject(t, "")
 	p.write(project.FeaturePath(fixtureSlug), "Feature: Execution\n  Background:\n    Given background runs\n  Scenario Outline: Case <value>\n    When attempt <value>\n    Then check <value>\n    And final <value>\n    Examples:\n      | value |\n      | first |\n      | second |\n")
 	p.write("features/steps/fixture_steps.js", `const {Given, When, Then} = require('@cucumber/cucumber');

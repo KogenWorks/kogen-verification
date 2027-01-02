@@ -70,6 +70,7 @@ func stubToolVersion(version string) func(ctx context.Context, dir, cmd string) 
 }
 
 func TestPrepareCopyElixirAndJSReuse(t *testing.T) {
+	t.Parallel()
 	t.Run("elixir", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		trace := filepath.Join(t.TempDir(), "runs.log")
@@ -256,6 +257,7 @@ func TestPrepareCopyInvalidatesOnInputChanges(t *testing.T) {
 }
 
 func TestPrepareCopyMissingSourceFileNotMaskedByCache(t *testing.T) {
+	t.Parallel()
 	cacheDir := t.TempDir()
 	repo, commit1 := newPrepareRepo(t, map[string]string{
 		".gitignore":    "deps/\n_build/\n",
@@ -315,6 +317,7 @@ func TestPrepareCopyMissingSourceFileNotMaskedByCache(t *testing.T) {
 }
 
 func TestPrepareCopyIsolatesDependencyEdits(t *testing.T) {
+	t.Parallel()
 	cacheDir := t.TempDir()
 	repo, commit := newPrepareRepo(t, map[string]string{
 		".gitignore":        "node_modules/\n",
@@ -365,6 +368,7 @@ func TestPrepareCopyIsolatesDependencyEdits(t *testing.T) {
 }
 
 func TestPrepareCopyConcurrentRunsBothComplete(t *testing.T) {
+	t.Parallel()
 	cacheDir := t.TempDir()
 	trace := filepath.Join(t.TempDir(), "runs.log")
 	repo, commit := newPrepareRepo(t, map[string]string{
@@ -416,6 +420,7 @@ func TestPrepareCopyConcurrentRunsBothComplete(t *testing.T) {
 }
 
 func TestPrepareCopyRecoversFromHalfSavedEntry(t *testing.T) {
+	t.Parallel()
 	cacheDir := t.TempDir()
 	repo, commit := newPrepareRepo(t, map[string]string{
 		".gitignore":        "node_modules/\n",
@@ -489,6 +494,7 @@ func TestPrepareCopyRecoversFromHalfSavedEntry(t *testing.T) {
 }
 
 func TestPrepareCopyNoLockfileAndDisabled(t *testing.T) {
+	t.Parallel()
 	t.Run("no lockfile", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		trace := filepath.Join(t.TempDir(), "runs.log")
@@ -566,6 +572,7 @@ func TestPrepareCopyNoLockfileAndDisabled(t *testing.T) {
 }
 
 func TestPrepareCopyEvictsOldestEntriesOverSizeLimit(t *testing.T) {
+	t.Parallel()
 	cacheDir := t.TempDir()
 	repo, commit1 := newPrepareRepo(t, map[string]string{
 		".gitignore":        "node_modules/\n",

@@ -12,7 +12,7 @@ import (
 // A failing suite can report its selected test's terminal outcomes before a bounded
 // stdout excerpt. The excerpt need not include that test's earlier run event.
 func TestNamedFeedbackTerminalOutcomes(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	tools := realTools(t)
 	p := newProj(t)
 	p.write("go.mod", "module nf\n\ngo 1.21\n")

@@ -203,6 +203,7 @@ func TestFailedSetupRetainsEvidenceAndNamesLaterSetupAndGatesWithoutAnAbsentMode
 }
 
 func TestFirstRedItemStopsTheLaterOnesAndNamesThem(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		setup func(p *proj)
@@ -218,7 +219,6 @@ func TestFirstRedItemStopsTheLaterOnesAndNamesThem(t *testing.T) {
 		}, "unit", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateTmp(t)
 			p := newProj(t)
 			p.Config.Checks = []project.Check{{Name: "lint", Run: appendTo(p.trace("ran"), "lint")}, {Name: "unit", Run: appendTo(p.trace("ran"), "unit")}}
 			if tc.name == "acceptance" {
@@ -291,7 +291,7 @@ func TestChangesWhileTheChecksRanMakeThePassNotGreen(t *testing.T) {
 }
 
 func TestFixersRunOnceInTheCheckoutBeforeThePass(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Fix = []string{appendTo(p.trace("fix"), "fix-1") + "; printf 'fixed\\n' > fixed.txt", appendTo(p.trace("fix"), "fix-2")}
 	p.Config.Checks = []project.Check{{Name: "sees-fix", Run: "test -f fixed.txt"}}
