@@ -90,7 +90,7 @@ func TestCucumberIgnoresAKogenCucumberFolderWithoutCucumber(t *testing.T) {
 
 func TestCucumberReportsMissingModuleRoot(t *testing.T) {
 	t.Setenv("KOGEN_CUCUMBER", "")
-	chdir(t, t.TempDir())
+	chdir(t, string(filepath.Separator))
 	r := &recorder{TB: t}
 	Cucumber(r)
 	if !r.failed || !strings.Contains(r.message, "module root") || !strings.Contains(r.message, SetupCommand) {
