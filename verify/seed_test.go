@@ -13,7 +13,7 @@ import (
 // The setup command "compiles" into the git-ignored build/ cache only when it is absent, and counts
 // each from-scratch compile.
 func TestReadinessReusesTheCheckoutsIgnoredBuildOutputs(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	count := p.trace("compiles")
 	p.Config.Setup = []string{`if [ ! -d build ]; then mkdir build; echo cold >> ` + shellQuote(count) + `; fi; echo built > build/cache`}
@@ -31,7 +31,7 @@ func TestReadinessReusesTheCheckoutsIgnoredBuildOutputs(t *testing.T) {
 }
 
 func TestReadinessCompilesFromScratchWithoutAnyCheckoutCache(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	count := p.trace("compiles")
 	p.Config.Setup = []string{`if [ ! -d build ]; then mkdir build; echo cold >> ` + shellQuote(count) + `; fi`}

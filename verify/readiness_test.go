@@ -289,7 +289,7 @@ func TestRecordPassRefusalNamesHead(t *testing.T) {
 }
 
 func TestReadinessCachedMissesAreNormal(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	r := p.readiness()
 	s, _ := p.session()
@@ -362,7 +362,7 @@ func TestReadinessCachedMissesAreNormal(t *testing.T) {
 }
 
 func TestReadinessCachedRequiresValidFailurePhases(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("app.txt", "red\n")
 	r := p.readiness()
@@ -466,7 +466,7 @@ func TestSetupRunsInOrderAndWarmPreparationReusesItsStamp(t *testing.T) {
 }
 
 func TestSetupCommandResultsCarryWallTimeAlsoWhenTheCommandFails(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Setup = []string{"sleep 1", "exit 4"}
 	r := p.readiness()
@@ -676,7 +676,7 @@ func TestLocallyIgnoredWarmthIsAvailableToProbesAndReadinessButOutOfTheCandidate
 // Ports the `before_record` argument of Readiness.check!/4: a conversation validates its
 // private custody after the checks passed and before anything is recorded.
 func TestReadinessBeforeRecordRunsAfterTheChecksAndCanStopTheRecord(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	r := p.readiness()
 	calls := 0

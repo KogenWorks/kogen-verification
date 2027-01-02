@@ -69,6 +69,7 @@ func requireAcceptanceCommandResult(t *testing.T, log *memLog) map[string]any {
 }
 
 func TestAcceptanceScenariosMS(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		setup func(t *testing.T, p *proj, fp string)

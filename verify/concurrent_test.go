@@ -110,6 +110,7 @@ func (l vetRecorded) Log(e map[string]any) {
 }
 
 func TestSuccessfulSpeculationRetained(t *testing.T) {
+	t.Parallel()
 	// Keep the process handshake's deadline independent of other parallel tests' load.
 	// Verify still runs build and vet concurrently inside this test.
 	p := newProj(t)

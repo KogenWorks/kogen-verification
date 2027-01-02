@@ -18,7 +18,7 @@ import (
 )
 
 func TestPassRedactsSecretsInProgressAndCommandEventsButRecordsTheConfiguredCommands(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	const setup, check = "true --token abc123", "true password=abc12345"
 	p.Config.Setup = []string{setup}
@@ -48,7 +48,7 @@ func TestPassRedactsSecretsInProgressAndCommandEventsButRecordsTheConfiguredComm
 }
 
 func TestPassRedactsCheckOutputInRecordAndLog(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	const check = "echo password=abc12345; exit 1"
 	p.Config.Checks = []project.Check{{Name: "lint", Run: check}}
@@ -73,7 +73,7 @@ func TestPassRedactsCheckOutputInRecordAndLog(t *testing.T) {
 }
 
 func TestAcceptanceOutputRedactedInProblems(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Acceptance = &project.Acceptance{Run: "echo password=abc12345; exit 2"}
 	s, _ := p.session()
@@ -161,7 +161,7 @@ func mustScenarios(t *testing.T) []project.Scenario {
 
 // ExUnit: fail_fast_verification_test.exs, failed setup.
 func TestFailedSetupRetainsEvidenceAndNamesLaterSetupAndGatesWithoutAnAbsentModel(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	first := appendTo(p.trace("setup-trace"), "setup-1") + "; if grep -qx red app.txt; then echo actual-setup-red; exit 23; fi"
 	later := appendTo(p.trace("setup-trace"), "setup-2")
@@ -251,7 +251,7 @@ func TestFirstRedItemStopsTheLaterOnesAndNamesThem(t *testing.T) {
 }
 
 func TestChangesWhileTheChecksRanMakeThePassNotGreen(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("tool.sh", "#!/bin/sh\n")
 	p.commit("tool")
@@ -494,7 +494,7 @@ func TestMissingDeclaredSpecificationLogsPassAbortedOther(t *testing.T) {
 }
 
 func TestCommandsGetTheCallersEnvironmentTheToolsAndTheAcceptancePaths(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Env = append(p.Env, "KOGEN_TEST_CALLER=caller-value")
 	envFile := p.trace("env")
@@ -530,7 +530,7 @@ func TestCommandsGetTheCallersEnvironmentTheToolsAndTheAcceptancePaths(t *testin
 }
 
 func TestExcludedIntentFoldersAndWorkspaceArtifactsStayOutOfTheCandidate(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	// Another uncommitted Intent, an ignored build output and a tracked-but-ignored input.
 	p.write(".kogen/intents/other/intent.md", "# other\n")
@@ -551,7 +551,7 @@ func TestExcludedIntentFoldersAndWorkspaceArtifactsStayOutOfTheCandidate(t *test
 
 // ExUnit: clean_snapshot_test.exs, declared Git commands in a verification pass.
 func TestDeclaredGitCommandsSeeTheExactCleanInputsInAPass(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.write("app.sh", "printf 'before\\n'\n")
 	p.write("build/tracked.txt", "tracked ignored input\n")
@@ -587,7 +587,7 @@ func TestDeclaredGitCommandsSeeTheExactCleanInputsInAPass(t *testing.T) {
 }
 
 func TestAFixerThatExitsNonzeroDoesNotStopThePass(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Fix = []string{"echo fixer-noise; exit 9"}
 	s, _ := p.session()
@@ -622,6 +622,7 @@ func TestACancelledContextStopsBeforeAnyCommandAndLeavesNothingBehind(t *testing
 }
 
 func TestMaintainedModelsFirstRedAndStage(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"acceptance", "model", "maintained", "stage"} {
 		t.Run(mode, func(t *testing.T) {
 			p := newProj(t)
@@ -696,7 +697,7 @@ func TestMaintainedModelsFirstRedAndStage(t *testing.T) {
 }
 
 func TestSerialPassPrintsALineWhenEachCommandEnds(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.Config.Setup = []string{"true"}
 	p.Config.Checks = []project.Check{{Name: "ca", Run: "true"}, {Name: "cb", Run: "exit 3"}, {Name: "cc", Run: "true"}}
@@ -719,7 +720,7 @@ func TestSerialPassPrintsALineWhenEachCommandEnds(t *testing.T) {
 }
 
 func TestPassCheckReadsTheBaseRevisionThroughTheMergeBase(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	p := newProj(t)
 	p.git("branch", "-M", "main")
 	p.write("mix.lock", "base\n")

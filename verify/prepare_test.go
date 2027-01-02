@@ -201,6 +201,7 @@ func TestPrepareCopyElixirAndJSReuse(t *testing.T) {
 }
 
 func TestPrepareCopyInvalidatesOnInputChanges(t *testing.T) {
+	t.Parallel()
 	cacheDir := t.TempDir()
 	repo, commit := newPrepareRepo(t, map[string]string{
 		".gitignore":        "deps/\n_build/\n",
@@ -608,7 +609,7 @@ func TestPrepareCopyEvictsOldestEntriesOverSizeLimit(t *testing.T) {
 }
 
 func TestVerifyReusesPreparedDependenciesAndIsolatesCandidate(t *testing.T) {
-	isolateTmp(t)
+	t.Parallel()
 	cacheDir := t.TempDir()
 	bin := t.TempDir()
 	for name, out := range map[string]string{"node": "v22.0.0", "npm": "10.0.0"} {
