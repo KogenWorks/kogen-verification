@@ -76,15 +76,17 @@ func seedPaths(src, dst string, rels, roots []string) error {
 			return err
 		}
 		from := filepath.Join(src, rel)
-		args := append(append([]string{}, flags...), from, to)
-		if b, err := exec.Command("cp", args...).CombinedOutput(); err != nil {
-			if _, e := os.Lstat(from); e != nil {
-				continue // vanished while building
-			}
-			// Fall back to a plain copy where cloning is unsupported.
-			os.RemoveAll(to)
-			if b2, err2 := exec.Command("cp", "-Rp", from, to).CombinedOutput(); err2 != nil {
-				return fmt.Errorf("seeding %s: %s%s", rel, b, b2)
+		if !cloneFolder(from, to) {
+			args := append(append([]string{}, flags...), from, to)
+			if b, err := exec.Command("cp", args...).CombinedOutput(); err != nil {
+				if _, e := os.Lstat(from); e != nil {
+					continue // vanished while building
+				}
+				// Fall back to a plain copy where cloning is unsupported.
+				os.RemoveAll(to)
+				if b2, err2 := exec.Command("cp", "-Rp", from, to).CombinedOutput(); err2 != nil {
+					return fmt.Errorf("seeding %s: %s%s", rel, b, b2)
+				}
 			}
 		}
 		if err := retargetLinks(to, roots, dst); err != nil {
